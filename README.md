@@ -31,7 +31,7 @@ See [ADR 0002](docs/adr/0002-identity-from-jwt-not-model.md).
 
 | Phase | Adds | Status |
 |---|---|---|
-| 1. Agent | Cognito, AgentCore Runtime + Gateway, one tool, IAM written by hand | Design done |
+| 1. Agent | Cognito, AgentCore Runtime + Gateway, one tool, IAM written by hand | Sign-in done (#1) |
 | 2. Eval runner | Step Functions, Bedrock as judge, SQS for model rate limits | Not started |
 | 3. CI eval gate | GitHub Actions → AWS with OIDC, dev + prod, deploy fails if the score drops | Not started |
 | 4. Cache | VPC + ElastiCache, with its cost measured | Not started |
@@ -50,12 +50,37 @@ uv run pytest --cov          # tests + coverage (fails under 80%)
 cp .env.example .env         # local settings; .env is gitignored
 ```
 
+## Deploy
+
+```bash
+sam build
+sam deploy --guided          # stack name: agent-evals-dev, region: eu-central-1
+```
+
+Answer `AllowPasswordSignInFromCli=true` in dev to get test tokens from the CLI. Keep it
+`false` in prod. `--guided` saves your answers to `samconfig.toml`, which is gitignored.
+
+**`sam delete` does not delete the user pool.** It has `DeletionPolicy: Retain`, because a new
+pool gives every user a new `sub` (ADR 0002). Delete it by hand when you really mean it:
+Cognito console → User pools → the pool → **Delete**.
+
+### Get a token for a test user (dev)
+
+Create the user in the console (User pool → Users → Create user), then in a terminal:
+
+```bash
+read -p "Email: " EMAIL; read -s -p "Password: " PW; echo
+TOKEN=$(aws cognito-idp initiate-auth --region eu-central-1 --client-id <UserPoolClientId output> --auth-flow USER_PASSWORD_AUTH --auth-parameters USERNAME="$EMAIL",PASSWORD="$PW" --query AuthenticationResult.IdToken --output text); unset PW
+```
+
+The password is read hidden, so it never lands in shell history.
+
 ## Project rules
 
 - Every change starts as a GitHub issue; branches and commits carry the issue number (`#4 add get_order tool`).
 - No direct commits to `main`: branch, PR, all CI checks green, then merge.
 - CI runs lint, tests with coverage, secret scan (gitleaks) and dependency audit (pip-audit) on every
-  PR, on every push to `main`, and weekly. SAM template validation and build join CI with the first template.
+  PR, on every push to `main`, and weekly. It also lints, validates and builds the SAM template.
 - Secrets never live in the repo. Deploy settings (`samconfig.toml`) stay local and gitignored.
 
 ## Decisions
