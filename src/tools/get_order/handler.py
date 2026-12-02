@@ -23,7 +23,10 @@ _repository: OrdersRepository | None = None
 def _get_repository() -> OrdersRepository:
     global _repository
     if _repository is None:
-        table = boto3.resource("dynamodb").Table(require_env("ORDERS_TABLE"))
+        # Read settings before touching AWS, so a missing setting fails with its own name
+        # instead of a confusing boto3 error (seen in CI, which has no AWS region set).
+        table_name = require_env("ORDERS_TABLE")
+        table = boto3.resource("dynamodb").Table(table_name)
         _repository = OrdersRepository(table)
     return _repository
 
