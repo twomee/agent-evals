@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# SAM build output
+.aws-sam/
+
+# samconfig.toml holds per-developer deploy settings (stack name, region, alert email).
+# It is created by `sam deploy --guided`. Keep it out of a public repo.
+samconfig.toml
+
+# Local secrets
+.env
+.env.*
+!.env.example
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store

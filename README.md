@@ -1,0 +1,64 @@
+# agent-evals
+
+An AI support agent on AWS, and the eval system that decides whether a change to it may ship.
+
+- **The agent** answers questions like *"Where is my order 123?"*. It runs on Amazon Bedrock AgentCore
+  and calls tools (Lambda functions) to read real data.
+- **The evals** send a set of test questions to the agent, score the answers, and fail the deploy
+  if a change makes the agent worse.
+
+Everything runs in **eu-central-1 (Frankfurt)**. See [ADR 0001](docs/adr/0001-region-eu-central-1.md).
+
+## Phase 1 design (drawn first)
+
+One request: a signed-in user asks about their order.
+
+![Phase 1: ask about an order](docs/design/phase1-ask-about-an-order.png)
+
+| # | Hop | What travels |
+|---|---|---|
+| 1 | User → Cognito | Sign in, get a JWT |
+| 2 | User → AgentCore Runtime | JWT + the question |
+| 3 | Agent → Bedrock | The conversation; the model picks a tool |
+| 4 | Agent → AgentCore Gateway | `get_order`: `orderId` from the model, `userId` from the JWT |
+| 5 | Gateway → Lambda `get_order` | Same as 4 |
+| 6 | Lambda → DynamoDB `Orders` | Read by `userId` + `orderId` |
+
+The one rule this design exists to protect: **the model chooses *what* to look up, never *for whom*.**
+See [ADR 0002](docs/adr/0002-identity-from-jwt-not-model.md).
+
+## Phases
+
+| Phase | Adds | Status |
+|---|---|---|
+| 1. Agent | Cognito, AgentCore Runtime + Gateway, one tool, IAM written by hand | Design done |
+| 2. Eval runner | Step Functions, Bedrock as judge, SQS for model rate limits | Not started |
+| 3. CI eval gate | GitHub Actions → AWS with OIDC, dev + prod, deploy fails if the score drops | Not started |
+| 4. Cache | VPC + ElastiCache, with its cost measured | Not started |
+
+Ideas carried over from [evalkit](https://github.com/twomee/model-eval): graders, a judge panel,
+and never grading with half the panel when a model is rate limited.
+
+## Setup
+
+Requirements: Python 3.12+, [uv](https://docs.astral.sh/uv/), AWS SAM CLI.
+
+```bash
+uv sync                      # create .venv with the dev tools
+uv run pre-commit install    # lint, format and secret scan before every commit
+uv run pytest --cov          # tests + coverage (fails under 80%)
+cp .env.example .env         # local settings; .env is gitignored
+```
+
+## Project rules
+
+- Every change starts as a GitHub issue; branches and commits carry the issue number (`#4 add get_order tool`).
+- No direct commits to `main`: branch, PR, all CI checks green, then merge.
+- CI runs lint, tests with coverage, secret scan (gitleaks) and dependency audit (pip-audit) on every
+  PR, on every push to `main`, and weekly. SAM template validation and build join CI with the first template.
+- Secrets never live in the repo. Deploy settings (`samconfig.toml`) stay local and gitignored.
+
+## Decisions
+
+- [ADR 0001: Run everything in eu-central-1](docs/adr/0001-region-eu-central-1.md)
+- [ADR 0002: User identity comes from the JWT, never from the model](docs/adr/0002-identity-from-jwt-not-model.md)

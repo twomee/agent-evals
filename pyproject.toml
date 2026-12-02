@@ -1,0 +1,49 @@
+[project]
+name = "agent-evals"
+version = "0.1.0"
+description = "An AI support agent on AWS (Bedrock AgentCore) and the evals that gate its deploys"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "boto3",
+    "cfn-lint",
+    "pre-commit",
+    "pytest",
+    "pytest-cov",
+    "ruff",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "F",   # pyflakes
+    "I",   # import sorting
+    "B",   # bugbear: likely bugs
+    "UP",  # pyupgrade: modern syntax
+    "S",   # bandit: security
+    "BLE", # blind except
+    "SIM", # simplifications
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"] # assert is how pytest works
+
+[tool.pytest.ini_options]
+pythonpath = ["src/common"]
+testpaths = ["tests"]
+addopts = "--strict-markers --import-mode=importlib"
+
+[tool.coverage.run]
+source = ["src"]
+branch = true
+
+[tool.coverage.report]
+fail_under = 80
+show_missing = true
