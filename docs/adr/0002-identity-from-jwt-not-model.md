@@ -1,6 +1,6 @@
 # ADR 0002: User identity comes from the JWT, never from the model
 
-- Status: Accepted (principle). How the user ID reaches the tool is still open, see below.
+- Status: Accepted
 - Date: 2026-12-02
 
 ## Context
@@ -31,12 +31,36 @@ an RS256 signature over parts 1 and 2, made with Cognito's private key. A verifi
 with the public key named by `kid` in the header (published at `<iss>/.well-known/jwks.json`),
 then checks `iss`, the audience/client, `token_use` and `exp`. Editing `sub` breaks the signature.
 
-## Open question (answer in Phase 1, before writing the tool)
+## How the user ID reaches the tool (answered 2026-12-02)
 
-How does the verified user ID travel from AgentCore Runtime through Gateway to the Lambda?
-Candidates: Gateway propagating identity from the inbound token, or the agent code reading the
-verified claims and adding them outside the model's arguments. Check the AgentCore docs and test it.
-Whatever the mechanism, the tool must reject a call that has no verified user ID.
+An AgentCore Gateway **request interceptor**: a Lambda that Gateway runs before every tool call.
+
+1. Gateway validates the inbound JWT (signature, issuer, audience, expiry).
+2. With `passRequestHeaders` enabled, the interceptor receives the validated token.
+3. It reads `sub` and **overwrites** the `userId` tool argument. Whatever the model wrote there is
+   thrown away.
+4. It forwards only that `userId` to the tool, never the raw token (AWS advises against passing
+   the inbound JWT downstream: stolen-credential and privilege-escalation risk).
+
+The tool then trusts `userId`, and fails closed when it is missing. To verify when wiring the
+Gateway: the exact interceptor event shape and the `passRequestHeaders` setting.
+
+Sources: [AgentCore Gateway fine-grained access control](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-fine-grained-access-control.html),
+[Gateway interceptors blog](https://aws.amazon.com/blogs/machine-learning/apply-fine-grained-access-control-with-bedrock-agentcore-gateway-interceptors/).
+
+## Defense in depth
+
+| Layer | Stops |
+|---|---|
+| Gateway JWT validation | Requests without a valid token from our pool |
+| Interceptor overwrites `userId` | The model (or a prompt injection) choosing whose data to read |
+| IAM: only the Gateway role may invoke the tool | Callers skipping Gateway and the interceptor |
+| Table key `userId` + `orderId`, tool can only `GetItem` | Any read leaving the caller's own partition |
+
+Note on the IAM layer: with no resource policy on the function, other accounts and AWS services
+cannot invoke it, but inside this account any principal whose own IAM policy grants
+`lambda:InvokeFunction` can (today: admins). Keeping that permission off everything except the
+Gateway role is part of this decision.
 
 ## Consequences
 

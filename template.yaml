@@ -69,7 +69,63 @@ Resources:
         IdToken: minutes
         RefreshToken: days
 
+  # ------------------------------------------------------------ the get_order tool (arrows 5b-6)
+  OrdersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      # userId (partition) + orderId (sort): every read must name the owner, so one user's
+      # request can never reach another user's orders (ADR 0002).
+      AttributeDefinitions:
+        - AttributeName: userId
+          AttributeType: S
+        - AttributeName: orderId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: userId
+          KeyType: HASH
+        - AttributeName: orderId
+          KeyType: RANGE
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
+  GetOrderFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: Tool for the agent - returns one of the signed-in user's orders.
+      CodeUri: src/
+      Handler: tools.get_order.handler.lambda_handler
+      Runtime: python3.12
+      Architectures: [arm64]
+      MemorySize: 256
+      Timeout: 10
+      Environment:
+        Variables:
+          ORDERS_TABLE: !Ref OrdersTable
+      LoggingConfig:
+        LogGroup: !Ref GetOrderLogGroup
+      # Written by hand, least privilege: one action, one table. No Query, no Scan, no writes.
+      # (The SAM shortcut DynamoDBReadPolicy would also grant Query, Scan and BatchGetItem.)
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:GetItem
+              Resource: !GetAtt OrdersTable.Arn
+      # No resource policy, so no other account or AWS service may invoke it. Inside this account,
+      # IAM decides: only principals whose own policy grants lambda:InvokeFunction can call it
+      # (today: admins; later: the Gateway role). Nobody else should get that permission.
+
+  GetOrderLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}-get-order
+      RetentionInDays: 14
+
 Outputs:
+  OrdersTableName:
+    Value: !Ref OrdersTable
+  GetOrderFunctionName:
+    Value: !Ref GetOrderFunction
   UserPoolId:
     Value: !Ref UserPool
   UserPoolClientId:

@@ -37,7 +37,7 @@ select = [
 "tests/**" = ["S101"] # assert is how pytest works
 
 [tool.pytest.ini_options]
-pythonpath = ["src/common"]
+pythonpath = ["src"]
 testpaths = ["tests"]
 addopts = "--strict-markers --import-mode=importlib"
 
