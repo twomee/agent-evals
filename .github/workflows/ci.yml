@@ -25,6 +25,8 @@ jobs:
         run: uv run ruff check .
       - name: Ruff (format)
         run: uv run ruff format --check .
+      - name: cfn-lint (SAM template)
+        run: uv run cfn-lint template.yaml
 
   test:
     runs-on: ubuntu-latest
@@ -34,6 +36,21 @@ jobs:
       - run: uv sync --locked
       - name: Unit tests with coverage (fails under 80%)
         run: uv run pytest --cov --cov-report=term-missing
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12" # must match the Lambda runtime for sam build
+      - uses: aws-actions/setup-sam@v3
+        with:
+          use-installer: true
+      - name: Validate SAM template
+        run: sam validate --lint --region eu-central-1
+      - name: Build
+        run: sam build
 
   security:
     runs-on: ubuntu-latest

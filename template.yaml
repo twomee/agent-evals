@@ -1,0 +1,82 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  agent-evals - an AI support agent and the evals that gate its deploys.
+  Phase 1 so far: sign-in (Cognito). Deploy to eu-central-1 (ADR 0001).
+
+Parameters:
+  AllowPasswordSignInFromCli:
+    Type: String
+    AllowedValues: ["true", "false"]
+    Default: "false"
+    Description: >
+      Allow USER_PASSWORD_AUTH, so a test user can get a token from the AWS CLI.
+      Handy in dev. Keep "false" in prod: the browser should use SRP, which never sends the password.
+
+Conditions:
+  PasswordSignInFromCli: !Equals [!Ref AllowPasswordSignInFromCli, "true"]
+
+Resources:
+  # ------------------------------------------------------------ sign-in (arrow 1)
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    # `sub` is unique only inside this pool. Deleting or replacing the pool gives every user a new
+    # `sub`, and every order keyed by the old one is orphaned (ADR 0002). So the pool outlives the
+    # stack: `sam delete` leaves it behind, and it is removed by hand on purpose.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      UserPoolName: !Sub ${AWS::StackName}-users
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      AdminCreateUserConfig:
+        # No public sign-up yet: an open sign-up page on a learning account is an invitation
+        # to spam and to SMS/email costs. Test users are created by an admin.
+        AllowAdminCreateUserOnly: true
+      AccountRecoverySetting:
+        RecoveryMechanisms:
+          - Name: verified_email
+            Priority: 1
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 12
+          RequireLowercase: true
+          RequireUppercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+          TemporaryPasswordValidityDays: 3
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: !Sub ${AWS::StackName}-web
+      UserPoolId: !Ref UserPool
+      # A browser app cannot keep a secret, so it has none (a public client).
+      GenerateSecret: false
+      ExplicitAuthFlows: !If
+        - PasswordSignInFromCli
+        - [ALLOW_USER_SRP_AUTH, ALLOW_REFRESH_TOKEN_AUTH, ALLOW_USER_PASSWORD_AUTH]
+        - [ALLOW_USER_SRP_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+      # "Incorrect username or password" for both a wrong password and an unknown email,
+      # so the sign-in form cannot be used to find out who has an account.
+      PreventUserExistenceErrors: ENABLED
+      EnableTokenRevocation: true
+      AccessTokenValidity: 60
+      IdTokenValidity: 60
+      RefreshTokenValidity: 30
+      TokenValidityUnits:
+        AccessToken: minutes
+        IdToken: minutes
+        RefreshToken: days
+
+Outputs:
+  UserPoolId:
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Value: !Ref UserPoolClient
+  Issuer:
+    Description: The `iss` claim in every token. Verifiers reject tokens from any other issuer.
+    Value: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
+  DiscoveryUrl:
+    Description: Where a verifier (AgentCore inbound auth) finds the issuer and its public keys.
+    Value: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}/.well-known/openid-configuration
