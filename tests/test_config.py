@@ -1,5 +1,6 @@
-import config
 import pytest
+
+from common import config
 
 
 def test_returns_the_value(monkeypatch):

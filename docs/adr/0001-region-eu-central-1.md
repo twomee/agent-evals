@@ -24,6 +24,21 @@ Bedrock models (Claude, Amazon Nova) are listed in both regions.
 
 Run everything in eu-central-1. Nothing requires the data to stay in Israel: no law, no customer.
 
+## Amendment (2026-12-02): model calls go to il-central-1
+
+After account verification, the Bedrock playground in eu-central-1 returned
+`429 Too many tokens per day`. Service Quotas showed **0 tokens per day for every model** in
+eu-central-1 for this account, and the per-day quotas are not adjustable from the console.
+il-central-1 has millions of tokens per day, and a Nova Lite call there worked.
+
+Decision: everything stays in eu-central-1 **except the model calls (arrow 3)**, which go to
+il-central-1. The agent reads the model region from config (`MODEL_REGION`), never hardcoded.
+
+Why this split is fine when the first one was rejected: the rejected split put *every tool
+call and every read* across the border. This one moves only the model call, which takes
+1-5 seconds anyway, so ~50 ms more is noise. Switching back is one config value once AWS
+raises the eu-central-1 quota.
+
 ## Consequences
 
 - One `sam deploy`, one region in every config file and CI job.

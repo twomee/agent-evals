@@ -15,14 +15,19 @@ One request: a signed-in user asks about their order.
 
 ![Phase 1: ask about an order](docs/design/phase1-ask-about-an-order.png)
 
+The first hand drawing. The current version, with the interceptor and the model region, is
+[`phase1-ask-about-an-order.excalidraw`](docs/design/phase1-ask-about-an-order.excalidraw)
+(open it at excalidraw.com → ☰ → Open).
+
 | # | Hop | What travels |
 |---|---|---|
 | 1 | User → Cognito | Sign in, get a JWT |
 | 2 | User → AgentCore Runtime | JWT + the question |
-| 3 | Agent → Bedrock | The conversation; the model picks a tool |
-| 4 | Agent → AgentCore Gateway | `get_order`: `orderId` from the model, `userId` from the JWT |
-| 5 | Gateway → Lambda `get_order` | Same as 4 |
-| 6 | Lambda → DynamoDB `Orders` | Read by `userId` + `orderId` |
+| 3 | Agent → Bedrock (**il-central-1**) | The conversation; the model picks a tool |
+| 4 | Agent → AgentCore Gateway | `get_order` with `orderId` from the model, plus the JWT |
+| 5 | Gateway → Interceptor Lambda | Tool arguments + the validated JWT |
+| 5b | Interceptor → Lambda `get_order` | `orderId` + `userId` overwritten with the JWT `sub` |
+| 6 | Lambda → DynamoDB `Orders` | `GetItem` by `userId` + `orderId` |
 
 The one rule this design exists to protect: **the model chooses *what* to look up, never *for whom*.**
 See [ADR 0002](docs/adr/0002-identity-from-jwt-not-model.md).
@@ -31,7 +36,7 @@ See [ADR 0002](docs/adr/0002-identity-from-jwt-not-model.md).
 
 | Phase | Adds | Status |
 |---|---|---|
-| 1. Agent | Cognito, AgentCore Runtime + Gateway, one tool, IAM written by hand | Sign-in done (#1) |
+| 1. Agent | Cognito, AgentCore Runtime + Gateway, one tool, IAM written by hand | Sign-in done (#1), get_order tool (#3) |
 | 2. Eval runner | Step Functions, Bedrock as judge, SQS for model rate limits | Not started |
 | 3. CI eval gate | GitHub Actions → AWS with OIDC, dev + prod, deploy fails if the score drops | Not started |
 | 4. Cache | VPC + ElastiCache, with its cost measured | Not started |
