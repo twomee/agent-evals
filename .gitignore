@@ -24,3 +24,7 @@ samconfig.toml
 .idea/
 .vscode/
 .DS_Store
+
+# The AWS Architecture Icons package (about 40 MB), kept locally for drawing diagrams.
+# Diagrams embed the few icons they use, so the package itself never needs to be in git.
+docs/design/Amaon Design Icons/

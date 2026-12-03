@@ -92,3 +92,8 @@ The password is read hidden, so it never lands in shell history.
 
 - [ADR 0001: Run everything in eu-central-1](docs/adr/0001-region-eu-central-1.md)
 - [ADR 0002: User identity comes from the JWT, never from the model](docs/adr/0002-identity-from-jwt-not-model.md)
+
+## Learning notes
+
+- [AgentCore workshop notes](docs/agentcore-workshop-notes.md): what each lab taught and where it
+  goes in this project. Diagram: [`agentcore-workshop.excalidraw`](docs/design/agentcore-workshop.excalidraw).
