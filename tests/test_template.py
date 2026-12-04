@@ -204,3 +204,140 @@ def test_discovery_url_output_matches_what_the_runtime_trusts(template):
         "CustomJWTAuthorizer"
     ]["DiscoveryUrl"]
     assert template["Outputs"]["DiscoveryUrl"]["Value"] == runtime_url
+
+
+# ---------------------------------------------------------------- the Gateway (issue #11)
+def _jwt_authorizer(resource):
+    return resource["Properties"]["AuthorizerConfiguration"]["CustomJWTAuthorizer"]
+
+
+def test_gateway_trusts_exactly_what_the_runtime_trusts(template):
+    gateway = template["Resources"]["Gateway"]
+    runtime = template["Resources"]["AgentRuntime"]
+    assert gateway["Properties"]["AuthorizerType"] == "CUSTOM_JWT"
+    assert _jwt_authorizer(gateway) == _jwt_authorizer(runtime)
+
+
+def test_gateway_role_may_only_invoke_its_interceptor_and_the_tool(template):
+    role = template["Resources"]["GatewayRole"]
+    statements = _role_statements(role)
+    assert [_as_list(s["Action"]) for s in statements] == [["lambda:InvokeFunction"]]
+    assert _as_list(statements[0]["Resource"]) == [
+        {"GetAtt": "IdentityInterceptorFunction.Arn"},
+        {"GetAtt": "GetOrderFunction.Arn"},
+    ]
+
+
+def test_gateway_role_can_only_be_taken_by_agentcore_in_this_account(template):
+    trust = template["Resources"]["GatewayRole"]["Properties"]["AssumeRolePolicyDocument"]
+    (statement,) = trust["Statement"]
+    assert statement["Principal"] == {"Service": "bedrock-agentcore.amazonaws.com"}
+    assert statement["Condition"]["StringEquals"]["aws:SourceAccount"] == {"Ref": "AWS::AccountId"}
+
+
+def _tool_schemas(template):
+    targets = _of_type(template, "AWS::BedrockAgentCore::GatewayTarget")
+    return [
+        tool
+        for target in targets.values()
+        for tool in target["Properties"]["TargetConfiguration"]["Mcp"]["Lambda"]["ToolSchema"][
+            "InlinePayload"
+        ]
+    ]
+
+
+def test_the_model_never_sees_a_user_id_argument(template):
+    # ADR 0002: the model chooses WHAT to look up, never FOR WHOM. The interceptor adds userId.
+    tools = _tool_schemas(template)
+    assert tools, "expected at least one tool"
+    for tool in tools:
+        arguments = {name.lower() for name in tool["InputSchema"]["Properties"]}
+        assert not arguments & {"userid", "user_id", "sub", "email", "customerid"}, tool["Name"]
+
+
+def test_get_order_takes_only_an_order_id(template):
+    (tool,) = [t for t in _tool_schemas(template) if t["Name"] == "get_order"]
+    assert set(tool["InputSchema"]["Properties"]) == {"orderId"}
+    assert tool["InputSchema"]["Required"] == ["orderId"]
+
+
+def test_targets_call_tools_as_the_gateway_role(template):
+    for name, target in _of_type(template, "AWS::BedrockAgentCore::GatewayTarget").items():
+        providers = target["Properties"]["CredentialProviderConfigurations"]
+        assert providers == [{"CredentialProviderType": "GATEWAY_IAM_ROLE"}], name
+
+
+# ---------------------------------------------------------------- the interceptor (IDOR fix)
+def test_no_gateway_without_its_identity_interceptor(template):
+    # 2026-12-04: a Gateway deployed without the interceptor let any signed-in caller pass
+    # another user's ID. The guard must ship in the same change as every Gateway.
+    gateways = _of_type(template, "AWS::BedrockAgentCore::Gateway")
+    assert gateways
+    for name, gateway in gateways.items():
+        configs = gateway["Properties"].get("InterceptorConfigurations", [])
+        request = [c for c in configs if "REQUEST" in c["InterceptionPoints"]]
+        assert len(request) == 1, name
+        assert request[0]["Interceptor"]["Lambda"]["Arn"] == {
+            "GetAtt": "IdentityInterceptorFunction.Arn"
+        }
+        assert request[0]["InputConfiguration"]["PassRequestHeaders"] is True, name
+
+
+def test_interceptor_trusts_the_same_pool_and_client_as_the_gateway(template):
+    env = template["Resources"]["IdentityInterceptorFunction"]["Properties"]["Environment"][
+        "Variables"
+    ]
+    discovery = _jwt_authorizer(template["Resources"]["Gateway"])["DiscoveryUrl"]["Sub"]
+    assert discovery == env["COGNITO_ISSUER"]["Sub"] + "/.well-known/openid-configuration"
+    assert (
+        env["APP_CLIENT_ID"]
+        == _jwt_authorizer(template["Resources"]["Gateway"])["AllowedClients"][0]
+    )
+
+
+def test_interceptor_calls_no_aws_api(template):
+    assert "Policies" not in template["Resources"]["IdentityInterceptorFunction"]["Properties"]
+
+
+# ---------------------------------------------------------------- packaging: least code
+SRC = TEMPLATE_PATH.parent / "src"
+
+
+def test_every_function_is_built_by_its_own_makefile_target(template):
+    makefile = (SRC / "Makefile").read_text()
+    for name, function in _of_type(template, "AWS::Serverless::Function").items():
+        assert function["Metadata"]["BuildMethod"] == "makefile", name
+        assert f"build-{name}:" in makefile, name
+
+
+def test_get_order_ships_neither_the_agent_nor_the_interceptor():
+    makefile = (SRC / "Makefile").read_text()
+    target = makefile.split("build-GetOrderFunction:")[1].split("\nbuild-")[0]
+    assert "cp -r common tools " in target
+    assert "agent" not in target and "interceptors" not in target and "INSTALL" not in target
+
+
+def test_interceptor_requirements_match_the_lock_file():
+    import shutil
+    import subprocess
+
+    uv = shutil.which("uv")
+    assert uv, "uv is needed to check the lock file"
+    exported = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        [
+            uv,
+            "export",
+            "--locked",
+            "--only-group",
+            "interceptor",
+            "--no-hashes",
+            "--no-emit-project",
+        ],
+        cwd=TEMPLATE_PATH.parent,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    pins = lambda text: sorted(line for line in text.splitlines() if "==" in line)  # noqa: E731
+    committed = (SRC / "interceptors" / "requirements.txt").read_text()
+    assert pins(committed) == pins(exported), "run: uv export --locked --only-group interceptor ..."

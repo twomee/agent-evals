@@ -21,9 +21,12 @@ dev = [
     "pyyaml",
     "ruff",
 ]
+interceptor = [
+    "pyjwt[crypto]>=2.10,<3",
+]
 
 [tool.uv]
-default-groups = ["dev", "agent"]
+default-groups = ["dev", "agent", "interceptor"]
 
 [tool.ruff]
 line-length = 100
