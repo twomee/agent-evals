@@ -2,7 +2,8 @@ AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >
   agent-evals - an AI support agent and the evals that gate its deploys.
-  Phase 1 so far: sign-in (Cognito). Deploy to eu-central-1 (ADR 0001).
+  Phase 1 so far: sign-in (Cognito), the get_order tool, the agent on AgentCore Runtime.
+  Deploy to eu-central-1 (ADR 0001).
 
 Parameters:
   AllowPasswordSignInFromCli:
@@ -12,6 +13,33 @@ Parameters:
     Description: >
       Allow USER_PASSWORD_AUTH, so a test user can get a token from the AWS CLI.
       Handy in dev. Keep "false" in prod: the browser should use SRP, which never sends the password.
+
+  AgentCodeBucket:
+    Type: String
+    Description: >
+      S3 bucket that holds the agent code zip (built by scripts/package_agent.py).
+      In dev: the SAM managed bucket that `sam deploy` already uses.
+  AgentCodeKey:
+    Type: String
+    AllowedPattern: "^agent/[0-9a-f]{16}\\.zip$"
+    Description: >
+      S3 key of the zip, as printed by scripts/package_agent.py. It is named by the zip's hash,
+      so new code means a new key, and CloudFormation knows to update the Runtime.
+  ModelRegion:
+    Type: String
+    Default: il-central-1
+    Description: Region whose Bedrock endpoint the agent calls (ADR 0001 amendment).
+  ModelInferenceProfile:
+    Type: String
+    Default: global.amazon.nova-2-lite-v1:0
+    AllowedPattern: "^global\\..+"
+    Description: >
+      A global inference profile ID. Only global profiles are allowed, because the IAM policy
+      below is written for how global routing is authorized.
+  FoundationModel:
+    Type: String
+    Default: amazon.nova-2-lite-v1:0
+    Description: The model behind the profile (the profile ID without "global.").
 
 Conditions:
   PasswordSignInFromCli: !Equals [!Ref AllowPasswordSignInFromCli, "true"]
@@ -121,7 +149,110 @@ Resources:
       LogGroupName: !Sub /aws/lambda/${AWS::StackName}-get-order
       RetentionInDays: 14
 
+  # ------------------------------------------------------------ the agent (arrows 2-3)
+  # The identity the agent runs as. Written by hand: the AgentCore CLI would create a broad role.
+  AgentRuntimeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: The support agent on AgentCore Runtime - may call one model, and log.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: bedrock-agentcore.amazonaws.com
+            Action: sts:AssumeRole
+            # Confused-deputy guard: AgentCore may take this role only for runtimes in this
+            # account and region, not on behalf of someone else's runtime.
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub arn:aws:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:*
+      Policies:
+        - PolicyName: invoke-one-model
+          PolicyDocument:
+            Version: "2012-10-17"
+            # A global profile is authorized in three parts (Bedrock "Global cross-Region
+            # inference" docs). Strands streams, so both actions are needed.
+            Statement:
+              - Sid: TheProfileInTheModelRegion
+                Effect: Allow
+                Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
+                Resource: !Sub arn:aws:bedrock:${ModelRegion}:${AWS::AccountId}:inference-profile/${ModelInferenceProfile}
+              - Sid: TheModelInTheModelRegion
+                Effect: Allow
+                Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
+                Resource: !Sub arn:aws:bedrock:${ModelRegion}::foundation-model/${FoundationModel}
+                Condition:
+                  StringLike:
+                    bedrock:InferenceProfileArn: !Sub arn:aws:bedrock:${ModelRegion}:${AWS::AccountId}:inference-profile/${ModelInferenceProfile}
+              - Sid: TheModelWhereverGlobalRoutingSendsIt
+                Effect: Allow
+                Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
+                # No region and no account in this ARN, on purpose: that is the "global" model.
+                Resource: !Sub arn:aws:bedrock:::foundation-model/${FoundationModel}
+                Condition:
+                  StringEquals:
+                    aws:RequestedRegion: unspecified
+                  StringLike:
+                    bedrock:InferenceProfileArn: !Sub arn:aws:bedrock:${ModelRegion}:${AWS::AccountId}:inference-profile/${ModelInferenceProfile}
+        - PolicyName: observability
+          PolicyDocument:
+            Version: "2012-10-17"
+            # From the AgentCore "direct deploy execution role" example, scoped to this account.
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogGroup, logs:DescribeLogStreams]
+                Resource: !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/bedrock-agentcore/runtimes/*
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/bedrock-agentcore/runtimes/*:log-stream:*
+              - Effect: Allow
+                Action: logs:DescribeLogGroups
+                Resource: !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:*
+              - Effect: Allow
+                Action:
+                  - xray:PutTraceSegments
+                  - xray:PutTelemetryRecords
+                  - xray:GetSamplingRules
+                  - xray:GetSamplingTargets
+                Resource: "*" # X-Ray has no resource-level permissions for these actions
+              - Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: "*" # PutMetricData has no resource ARN; the namespace limits it
+                Condition:
+                  StringEquals:
+                    cloudwatch:namespace: bedrock-agentcore
+
+  AgentRuntime:
+    Type: AWS::BedrockAgentCore::Runtime
+    Properties:
+      # Runtime names allow letters, digits and "_" only, so the stack's "-" become "_".
+      AgentRuntimeName: !Join ["_", [!Join ["_", !Split ["-", !Ref AWS::StackName]], support]]
+      Description: The support agent (src/agent), deployed as a code zip.
+      RoleArn: !GetAtt AgentRuntimeRole.Arn
+      AgentRuntimeArtifact:
+        CodeConfiguration:
+          Code:
+            S3:
+              Bucket: !Ref AgentCodeBucket
+              Prefix: !Ref AgentCodeKey
+          Runtime: PYTHON_3_12 # matches PYTHON_VERSION in scripts/package_agent.py
+          EntryPoint: [runtime_main.py]
+      NetworkConfiguration:
+        NetworkMode: PUBLIC
+      ProtocolConfiguration: HTTP
+      # No AuthorizerConfiguration yet, so callers need IAM (SigV4) permission to invoke it.
+      # The next step replaces that with JWTs from our Cognito pool.
+      EnvironmentVariables:
+        MODEL_REGION: !Ref ModelRegion
+        MODEL_ID: !Ref ModelInferenceProfile
+
 Outputs:
+  AgentRuntimeArn:
+    Description: Pass to `aws bedrock-agentcore invoke-agent-runtime --agent-runtime-arn`.
+    Value: !GetAtt AgentRuntime.AgentRuntimeArn
   OrdersTableName:
     Value: !Ref OrdersTable
   GetOrderFunctionName:

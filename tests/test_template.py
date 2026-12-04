@@ -118,3 +118,72 @@ def test_tokens_are_short_lived(template):
         assert props["TokenValidityUnits"]["AccessToken"] == "minutes", name
         assert props["AccessTokenValidity"] <= 60, name
         assert props["IdTokenValidity"] <= 60, name
+
+
+# ---------------------------------------------------------------- the agent on AgentCore Runtime
+def _role_statements(role):
+    return [
+        s
+        for policy in role["Properties"]["Policies"]
+        for s in policy["PolicyDocument"]["Statement"]
+    ]
+
+
+def _as_list(value):
+    return value if isinstance(value, list) else [value]
+
+
+def test_agent_role_can_only_be_taken_by_agentcore_in_this_account(template):
+    trust = template["Resources"]["AgentRuntimeRole"]["Properties"]["AssumeRolePolicyDocument"]
+    (statement,) = trust["Statement"]
+    assert statement["Principal"] == {"Service": "bedrock-agentcore.amazonaws.com"}
+    assert statement["Condition"]["StringEquals"]["aws:SourceAccount"] == {"Ref": "AWS::AccountId"}
+
+
+def test_agent_role_may_invoke_models_and_nothing_else_in_bedrock(template):
+    role = template["Resources"]["AgentRuntimeRole"]
+    bedrock = [
+        s
+        for s in _role_statements(role)
+        if any(a.startswith("bedrock") for a in _as_list(s["Action"]))
+    ]
+    actions = {a for s in bedrock for a in _as_list(s["Action"])}
+    assert actions == {"bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"}
+    for statement in bedrock:
+        # Every model statement names one model, never "any model".
+        assert "*" not in statement["Resource"]["Sub"], statement["Sid"]
+
+
+def test_the_global_model_is_only_reachable_through_our_profile(template):
+    role = template["Resources"]["AgentRuntimeRole"]
+    (global_model,) = [
+        s for s in _role_statements(role) if s.get("Sid") == "TheModelWhereverGlobalRoutingSendsIt"
+    ]
+    assert global_model["Condition"]["StringEquals"]["aws:RequestedRegion"] == "unspecified"
+    assert "bedrock:InferenceProfileArn" in global_model["Condition"]["StringLike"]
+
+
+def test_no_wildcard_actions_in_the_agent_role(template):
+    role = template["Resources"]["AgentRuntimeRole"]
+    for statement in _role_statements(role):
+        for action in _as_list(statement["Action"]):
+            assert not action.endswith("*"), action
+
+
+def test_runtime_runs_our_entry_point_with_the_model_from_parameters(template):
+    props = template["Resources"]["AgentRuntime"]["Properties"]
+    code = props["AgentRuntimeArtifact"]["CodeConfiguration"]
+    assert code["EntryPoint"] == ["runtime_main.py"]
+    assert code["Runtime"] == "PYTHON_3_12"
+    assert props["EnvironmentVariables"] == {
+        "MODEL_REGION": {"Ref": "ModelRegion"},
+        "MODEL_ID": {"Ref": "ModelInferenceProfile"},
+    }
+
+
+def test_runtime_python_matches_the_packaging_script(template):
+    import package_agent
+
+    runtime = template["Resources"]["AgentRuntime"]["Properties"]["AgentRuntimeArtifact"]
+    expected = "PYTHON_" + package_agent.PYTHON_VERSION.replace(".", "_")
+    assert runtime["CodeConfiguration"]["Runtime"] == expected

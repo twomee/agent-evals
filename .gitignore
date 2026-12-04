@@ -8,8 +8,9 @@ __pycache__/
 coverage.xml
 htmlcov/
 
-# SAM build output
+# SAM build output, and the agent code zip (scripts/package_agent.py)
 .aws-sam/
+build/
 
 # samconfig.toml holds per-developer deploy settings (stack name, region, alert email).
 # It is created by `sam deploy --guided`. Keep it out of a public repo.
@@ -28,3 +29,6 @@ samconfig.toml
 # The AWS Architecture Icons package (about 40 MB), kept locally for drawing diagrams.
 # Diagrams embed the few icons they use, so the package itself never needs to be in git.
 docs/design/Amaon Design Icons/
+
+# Output of `aws bedrock-agentcore invoke-agent-runtime ... response.json`
+response.json
