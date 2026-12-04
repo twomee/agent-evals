@@ -374,9 +374,14 @@ Resources:
           # Only tokens issued to our web app client. Cognito puts `client_id` in access tokens
           # (ID tokens carry `aud` instead), so callers send the access token.
           AllowedClients: [!Ref UserPoolClient]
+      # The Runtime drops request headers unless they are allowlisted. Our code needs the
+      # customer's token to call the Gateway as that customer (arrow 4), so pass exactly this one.
+      RequestHeaderConfiguration:
+        RequestHeaderAllowlist: [Authorization]
       EnvironmentVariables:
         MODEL_REGION: !Ref ModelRegion
         MODEL_ID: !Ref ModelInferenceProfile
+        GATEWAY_URL: !GetAtt Gateway.GatewayUrl
 
 Outputs:
   GatewayUrl:

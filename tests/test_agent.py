@@ -1,5 +1,7 @@
 import importlib
 import sys
+from contextlib import nullcontext
+from types import SimpleNamespace
 
 import pytest
 
@@ -11,10 +13,15 @@ from agent.support_agent import (
     answer,
     build_agent,
     extract_prompt,
+    gateway_tools,
 )
 from common.config import MissingSettingError
 
-SETTINGS = AgentSettings(model_region="il-central-1", model_id="global.amazon.nova-2-lite-v1:0")
+GATEWAY = "https://example-gateway.test/mcp"
+SETTINGS = AgentSettings(
+    model_region="il-central-1", model_id="global.amazon.nova-2-lite-v1:0", gateway_url=GATEWAY
+)
+ENV = {"MODEL_REGION": SETTINGS.model_region, "MODEL_ID": SETTINGS.model_id, "GATEWAY_URL": GATEWAY}
 
 
 class FakeAgent:
@@ -29,17 +36,28 @@ class FakeAgent:
         return self.reply
 
 
+def opener(agent):
+    """An AgentOpener that hands out this fake and counts how often an agent was opened."""
+
+    def open_agent():
+        open_agent.opened += 1
+        return nullcontext(agent)
+
+    open_agent.opened = 0
+    return open_agent
+
+
 class TestSettings:
-    def test_reads_model_region_and_id(self, monkeypatch):
-        monkeypatch.setenv("MODEL_REGION", "il-central-1")
-        monkeypatch.setenv("MODEL_ID", "global.amazon.nova-2-lite-v1:0")
+    def test_reads_model_and_gateway(self, monkeypatch):
+        for name, value in ENV.items():
+            monkeypatch.setenv(name, value)
 
         assert AgentSettings.from_env() == SETTINGS
 
-    @pytest.mark.parametrize("missing", ["MODEL_REGION", "MODEL_ID"])
+    @pytest.mark.parametrize("missing", list(ENV))
     def test_missing_setting_fails_loudly(self, monkeypatch, missing):
-        monkeypatch.setenv("MODEL_REGION", "il-central-1")
-        monkeypatch.setenv("MODEL_ID", "global.amazon.nova-2-lite-v1:0")
+        for name, value in ENV.items():
+            monkeypatch.setenv(name, value)
         monkeypatch.delenv(missing)
 
         with pytest.raises(MissingSettingError, match=missing):
@@ -68,23 +86,48 @@ class TestAnswer:
     def test_sends_the_prompt_and_returns_the_reply(self):
         agent = FakeAgent("Your order shipped.\n")
 
-        result = answer({"prompt": "Where is my order?"}, agent)
+        result = answer({"prompt": "Where is my order?"}, opener(agent))
 
         assert result == {"response": "Your order shipped."}
         assert agent.prompts == ["Where is my order?"]
 
-    def test_bad_payload_never_reaches_the_model(self):
-        agent = FakeAgent()
+    def test_bad_payload_never_opens_an_agent(self):
+        open_agent = opener(FakeAgent())
 
-        result = answer({"prompt": ""}, agent)
+        result = answer({"prompt": ""}, open_agent)
 
         assert "error" in result
-        assert agent.prompts == []
+        assert open_agent.opened == 0  # no model call, no Gateway connection
+
+
+class TestSystemPrompt:
+    def test_never_asks_who_the_customer_is(self):
+        # The first eval case: the agent asked for name/email. Identity comes from the token.
+        assert "Never ask for their name, email" in SYSTEM_PROMPT
+
+    def test_never_claims_a_lookup_it_did_not_make(self):
+        assert "Never invent order details or claim a lookup" in SYSTEM_PROMPT
+
+
+class TestGatewayTools:
+    def test_calls_the_gateway_with_the_customers_own_token(self, monkeypatch):
+        import agent.support_agent as support_agent
+
+        calls = []
+        monkeypatch.setattr(support_agent, "MCPClient", lambda **kwargs: calls.append(kwargs))
+
+        gateway_tools(GATEWAY, "Bearer customer-a")
+
+        assert calls == [{"url": GATEWAY, "headers": {"Authorization": "Bearer customer-a"}}]
+
+    def test_builds_a_real_client_without_connecting(self):
+        # Creating the client opens no connection: the agent connects on first use.
+        assert gateway_tools(GATEWAY, "Bearer customer-a") is not None
 
 
 class TestBuildAgent:
-    def test_uses_the_configured_model_and_region(self):
-        agent = build_agent(SETTINGS)
+    def test_uses_the_configured_model_region_and_tools(self):
+        agent = build_agent(SETTINGS, tools=[])
 
         assert agent.model.config["model_id"] == SETTINGS.model_id
         assert agent.model.client.meta.region_name == "il-central-1"
@@ -92,30 +135,54 @@ class TestBuildAgent:
         assert agent.tool_names == []
 
 
+@pytest.fixture
+def main(monkeypatch):
+    for name, value in ENV.items():
+        monkeypatch.setenv(name, value)
+    sys.modules.pop("agent.main", None)
+    return importlib.import_module("agent.main")
+
+
+def context(headers):
+    return SimpleNamespace(request_headers=headers)
+
+
 class TestEntryPoint:
     def test_start_up_fails_without_settings(self, monkeypatch):
-        monkeypatch.delenv("MODEL_REGION", raising=False)
-        monkeypatch.delenv("MODEL_ID", raising=False)
+        for name in ENV:
+            monkeypatch.delenv(name, raising=False)
         sys.modules.pop("agent.main", None)
 
         with pytest.raises(MissingSettingError):
             importlib.import_module("agent.main")
 
-    def test_invoke_answers_through_the_agent(self, monkeypatch):
-        monkeypatch.setenv("MODEL_REGION", SETTINGS.model_region)
-        monkeypatch.setenv("MODEL_ID", SETTINGS.model_id)
-        sys.modules.pop("agent.main", None)
-        main = importlib.import_module("agent.main")
-        fake = FakeAgent("Hi!")
-        monkeypatch.setattr(main, "_agent", fake)
+    def test_each_request_gets_an_agent_with_its_own_customers_token(self, main, monkeypatch):
+        built = []
 
-        assert main.invoke({"prompt": "hello"}) == {"response": "Hi!"}
+        def fake_build(settings, tools):
+            built.append(tools)
+            return nullcontext(FakeAgent("Hi!"))
 
-    def test_serve_listens_on_8080_unless_local_port_is_set(self, monkeypatch):
-        monkeypatch.setenv("MODEL_REGION", SETTINGS.model_region)
-        monkeypatch.setenv("MODEL_ID", SETTINGS.model_id)
-        sys.modules.pop("agent.main", None)
-        main = importlib.import_module("agent.main")
+        monkeypatch.setattr(main, "gateway_tools", lambda url, auth: (url, auth))
+        monkeypatch.setattr(main, "build_agent", fake_build)
+
+        assert main.invoke({"prompt": "hello"}, context({"Authorization": "Bearer A"})) == {
+            "response": "Hi!"
+        }
+        main.invoke({"prompt": "hello"}, context({"authorization": "Bearer B"}))
+
+        # Two customers, two agents, each holding only its own customer's token.
+        assert built == [[(GATEWAY, "Bearer A")], [(GATEWAY, "Bearer B")]]
+
+    @pytest.mark.parametrize(
+        "ctx", [None, context(None), context({}), context({"Authorization": "  "})]
+    )
+    def test_no_token_is_refused_before_any_agent_is_built(self, main, monkeypatch, ctx):
+        monkeypatch.setattr(main, "build_agent", lambda *a, **k: pytest.fail("built an agent"))
+
+        assert main.invoke({"prompt": "hello"}, ctx) == {"error": "not authorized"}
+
+    def test_serve_listens_on_8080_unless_local_port_is_set(self, main, monkeypatch):
         ports = []
         monkeypatch.setattr(main.app, "run", lambda port: ports.append(port))
 
@@ -126,14 +193,10 @@ class TestEntryPoint:
 
         assert ports == [8080, 8081]
 
-    def test_runtime_entry_file_starts_the_server(self, monkeypatch):
+    def test_runtime_entry_file_starts_the_server(self, main, monkeypatch):
         # runtime_main.py is what the Runtime runs (EntryPoint). It must import from the zip root.
         import runpy
 
-        monkeypatch.setenv("MODEL_REGION", SETTINGS.model_region)
-        monkeypatch.setenv("MODEL_ID", SETTINGS.model_id)
-        sys.modules.pop("agent.main", None)
-        main = importlib.import_module("agent.main")
         started = []
         monkeypatch.setattr(main, "serve", lambda: started.append(True))
 
