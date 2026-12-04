@@ -31,6 +31,11 @@ def invoke(payload: Any) -> dict[str, str]:
     return result
 
 
-if __name__ == "__main__":
+def serve() -> None:
+    """Start the HTTP server. Used by `python -m agent.main` locally and by runtime_main.py."""
     # The Runtime contract is port 8080. LOCAL_PORT only helps when 8080 is busy on a laptop.
     app.run(port=int(os.environ.get("LOCAL_PORT", "8080")))
+
+
+if __name__ == "__main__":
+    serve()

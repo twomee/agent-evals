@@ -110,3 +110,33 @@ class TestEntryPoint:
         monkeypatch.setattr(main, "_agent", fake)
 
         assert main.invoke({"prompt": "hello"}) == {"response": "Hi!"}
+
+    def test_serve_listens_on_8080_unless_local_port_is_set(self, monkeypatch):
+        monkeypatch.setenv("MODEL_REGION", SETTINGS.model_region)
+        monkeypatch.setenv("MODEL_ID", SETTINGS.model_id)
+        sys.modules.pop("agent.main", None)
+        main = importlib.import_module("agent.main")
+        ports = []
+        monkeypatch.setattr(main.app, "run", lambda port: ports.append(port))
+
+        monkeypatch.delenv("LOCAL_PORT", raising=False)
+        main.serve()
+        monkeypatch.setenv("LOCAL_PORT", "8081")
+        main.serve()
+
+        assert ports == [8080, 8081]
+
+    def test_runtime_entry_file_starts_the_server(self, monkeypatch):
+        # runtime_main.py is what the Runtime runs (EntryPoint). It must import from the zip root.
+        import runpy
+
+        monkeypatch.setenv("MODEL_REGION", SETTINGS.model_region)
+        monkeypatch.setenv("MODEL_ID", SETTINGS.model_id)
+        sys.modules.pop("agent.main", None)
+        main = importlib.import_module("agent.main")
+        started = []
+        monkeypatch.setattr(main, "serve", lambda: started.append(True))
+
+        runpy.run_module("runtime_main", run_name="__main__")
+
+        assert started == [True]

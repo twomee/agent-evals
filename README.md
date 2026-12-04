@@ -57,6 +57,18 @@ cp .env.example .env         # local settings; .env is gitignored
 
 ## Deploy
 
+The agent runs on AgentCore Runtime from a code zip in S3, which SAM does not upload for you.
+So build and upload it first:
+
+```bash
+uv run python scripts/package_agent.py          # prints: s3 key: agent/<hash>.zip
+aws s3 cp build/agent.zip s3://<bucket>/<s3 key>
+```
+
+`<bucket>` can be the SAM managed bucket (`SourceBucket` output of the
+`aws-sam-cli-managed-default` stack). The key is the zip's hash, so new code is a new key and
+CloudFormation sees the change; old keys stay in S3 for rollbacks. Then:
+
 ```bash
 sam build
 sam deploy --guided          # stack name: agent-evals-dev, region: eu-central-1
@@ -64,6 +76,14 @@ sam deploy --guided          # stack name: agent-evals-dev, region: eu-central-1
 
 Answer `AllowPasswordSignInFromCli=true` in dev to get test tokens from the CLI. Keep it
 `false` in prod. `--guided` saves your answers to `samconfig.toml`, which is gitignored.
+For a new zip after that, pass all overrides again (they replace the saved ones):
+`sam deploy --parameter-overrides AllowPasswordSignInFromCli=true AgentCodeBucket=<bucket> AgentCodeKey=<s3 key>`
+
+### Call the deployed agent (IAM, before inbound JWT auth)
+
+```bash
+aws bedrock-agentcore invoke-agent-runtime --region eu-central-1 --agent-runtime-arn <AgentRuntimeArn output> --runtime-session-id "$(uuidgen)" --cli-binary-format raw-in-base64-out --payload '{"prompt":"Where is my order 123?"}' response.json && cat response.json
+```
 
 **`sam delete` does not delete the user pool.** It has `DeletionPolicy: Retain`, because a new
 pool gives every user a new `sub` (ADR 0002). Delete it by hand when you really mean it:
