@@ -178,6 +178,7 @@ def test_runtime_runs_our_entry_point_with_the_model_from_parameters(template):
     assert props["EnvironmentVariables"] == {
         "MODEL_REGION": {"Ref": "ModelRegion"},
         "MODEL_ID": {"Ref": "ModelInferenceProfile"},
+        "GATEWAY_URL": {"GetAtt": "Gateway.GatewayUrl"},
     }
 
 
@@ -341,3 +342,9 @@ def test_interceptor_requirements_match_the_lock_file():
     pins = lambda text: sorted(line for line in text.splitlines() if "==" in line)  # noqa: E731
     committed = (SRC / "interceptors" / "requirements.txt").read_text()
     assert pins(committed) == pins(exported), "run: uv export --locked --only-group interceptor ..."
+
+
+def test_runtime_forwards_only_the_authorization_header(template):
+    # The agent calls the Gateway with the customer's own token (arrow 4); nothing else passes.
+    config = template["Resources"]["AgentRuntime"]["Properties"]["RequestHeaderConfiguration"]
+    assert config == {"RequestHeaderAllowlist": ["Authorization"]}

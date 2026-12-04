@@ -11,7 +11,13 @@ class AgentSettings:
     model_region: str
     # A Bedrock model or inference profile ID, e.g. global.amazon.nova-2-lite-v1:0
     model_id: str
+    # The Gateway's MCP endpoint (template output GatewayUrl): where the agent's tools are.
+    gateway_url: str
 
     @classmethod
     def from_env(cls) -> "AgentSettings":
-        return cls(model_region=require_env("MODEL_REGION"), model_id=require_env("MODEL_ID"))
+        return cls(
+            model_region=require_env("MODEL_REGION"),
+            model_id=require_env("MODEL_ID"),
+            gateway_url=require_env("GATEWAY_URL"),
+        )
