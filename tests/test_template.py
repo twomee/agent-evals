@@ -187,3 +187,20 @@ def test_runtime_python_matches_the_packaging_script(template):
     runtime = template["Resources"]["AgentRuntime"]["Properties"]["AgentRuntimeArtifact"]
     expected = "PYTHON_" + package_agent.PYTHON_VERSION.replace(".", "_")
     assert runtime["CodeConfiguration"]["Runtime"] == expected
+
+
+def test_runtime_accepts_only_tokens_from_our_pool_and_client(template):
+    # Arrow 2: people call the agent with a Cognito access token, never with IAM credentials.
+    jwt = template["Resources"]["AgentRuntime"]["Properties"]["AuthorizerConfiguration"][
+        "CustomJWTAuthorizer"
+    ]
+    assert "${UserPool}" in jwt["DiscoveryUrl"]["Sub"]
+    assert jwt["DiscoveryUrl"]["Sub"].endswith("/.well-known/openid-configuration")
+    assert jwt["AllowedClients"] == [{"Ref": "UserPoolClient"}]
+
+
+def test_discovery_url_output_matches_what_the_runtime_trusts(template):
+    runtime_url = template["Resources"]["AgentRuntime"]["Properties"]["AuthorizerConfiguration"][
+        "CustomJWTAuthorizer"
+    ]["DiscoveryUrl"]
+    assert template["Outputs"]["DiscoveryUrl"]["Value"] == runtime_url
