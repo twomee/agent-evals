@@ -32,3 +32,4 @@ docs/design/Amaon Design Icons/
 
 # Output of `aws bedrock-agentcore invoke-agent-runtime ... response.json`
 response.json
+CLAUDE.local.md
