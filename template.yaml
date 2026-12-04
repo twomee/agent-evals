@@ -243,8 +243,16 @@ Resources:
       NetworkConfiguration:
         NetworkMode: PUBLIC
       ProtocolConfiguration: HTTP
-      # No AuthorizerConfiguration yet, so callers need IAM (SigV4) permission to invoke it.
-      # The next step replaces that with JWTs from our Cognito pool.
+      # Inbound auth (arrow 2): callers are people with a Cognito login, not IAM principals.
+      # AgentCore checks every request before our code runs: the token's signature against the
+      # pool's public keys (found via the discovery URL), its issuer, expiry, and client_id.
+      # With a JWT authorizer, IAM-signed (SigV4) calls are no longer accepted.
+      AuthorizerConfiguration:
+        CustomJWTAuthorizer:
+          DiscoveryUrl: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}/.well-known/openid-configuration
+          # Only tokens issued to our web app client. Cognito puts `client_id` in access tokens
+          # (ID tokens carry `aud` instead), so callers send the access token.
+          AllowedClients: [!Ref UserPoolClient]
       EnvironmentVariables:
         MODEL_REGION: !Ref ModelRegion
         MODEL_ID: !Ref ModelInferenceProfile

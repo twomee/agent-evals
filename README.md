@@ -79,12 +79,6 @@ Answer `AllowPasswordSignInFromCli=true` in dev to get test tokens from the CLI.
 For a new zip after that, pass all overrides again (they replace the saved ones):
 `sam deploy --parameter-overrides AllowPasswordSignInFromCli=true AgentCodeBucket=<bucket> AgentCodeKey=<s3 key>`
 
-### Call the deployed agent (IAM, before inbound JWT auth)
-
-```bash
-aws bedrock-agentcore invoke-agent-runtime --region eu-central-1 --agent-runtime-arn <AgentRuntimeArn output> --runtime-session-id "$(uuidgen)" --cli-binary-format raw-in-base64-out --payload '{"prompt":"Where is my order 123?"}' response.json && cat response.json
-```
-
 **`sam delete` does not delete the user pool.** It has `DeletionPolicy: Retain`, because a new
 pool gives every user a new `sub` (ADR 0002). Delete it by hand when you really mean it:
 Cognito console → User pools → the pool → **Delete**.
@@ -95,10 +89,23 @@ Create the user in the console (User pool → Users → Create user), then in a 
 
 ```bash
 read -p "Email: " EMAIL; read -s -p "Password: " PW; echo
-TOKEN=$(aws cognito-idp initiate-auth --region eu-central-1 --client-id <UserPoolClientId output> --auth-flow USER_PASSWORD_AUTH --auth-parameters USERNAME="$EMAIL",PASSWORD="$PW" --query AuthenticationResult.IdToken --output text); unset PW
+TOKEN=$(aws cognito-idp initiate-auth --region eu-central-1 --client-id <UserPoolClientId output> --auth-flow USER_PASSWORD_AUTH --auth-parameters USERNAME="$EMAIL",PASSWORD="$PW" --query AuthenticationResult.AccessToken --output text); unset PW
 ```
 
-The password is read hidden, so it never lands in shell history.
+The password is read hidden, so it never lands in shell history. It is the **access token**:
+the agent's authorizer checks its `client_id` claim (an ID token has `aud` instead).
+
+### Call the deployed agent
+
+The Runtime accepts only Cognito access tokens from our app client, so the call is plain HTTPS
+with a bearer token (the `aws bedrock-agentcore invoke-agent-runtime` CLI signs with IAM, which
+the Runtime now rejects):
+
+```bash
+ARN=<AgentRuntimeArn output>
+URL="https://bedrock-agentcore.eu-central-1.amazonaws.com/runtimes/$(jq -rn --arg a "$ARN" '$a|@uri')/invocations?qualifier=DEFAULT"
+curl -s -X POST "$URL" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -H "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id: $(uuidgen)" -d '{"prompt":"Where is my order 123?"}'
+```
 
 ## Project rules
 
