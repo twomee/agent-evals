@@ -12,7 +12,7 @@ resolution-markers = [
 name = "agent-evals"
 version = "0.1.0"
 source = { virtual = "." }
-default-groups = ["agent", "dev"]
+default-groups = ["agent", "dev", "interceptor"]
 
 [package.dev-dependencies]
 agent = [
@@ -27,6 +27,9 @@ dev = [
     { name = "pytest-cov" },
     { name = "pyyaml" },
     { name = "ruff" },
+]
+interceptor = [
+    { name = "pyjwt", extra = ["crypto"] },
 ]
 
 [package.metadata]
@@ -45,6 +48,7 @@ dev = [
     { name = "pyyaml" },
     { name = "ruff" },
 ]
+interceptor = [{ name = "pyjwt", extras = ["crypto"], specifier = ">=2.10,<3" }]
 
 [[package]]
 name = "annotated-types"
