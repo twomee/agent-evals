@@ -44,3 +44,15 @@ raises the eu-central-1 quota.
 - One `sam deploy`, one region in every config file and CI job.
 - If a data-residency requirement appears later, the data layer (DynamoDB) moves back to
   il-central-1 and the tools pay the cross-region latency. Revisit this ADR then.
+
+## Amendment (2026-12-03): the model is Amazon Nova 2 Lite, for now
+
+Claude models (`global.anthropic.claude-haiku-5-5`, `global.anthropic.claude-sonnet-5-5`) return
+`AccessDeniedException: ... is not available for this account` in il-central-1. Amazon Nova 2 Lite
+(`global.amazon.nova-2-lite-v1:0`) works.
+
+Decision: the agent uses Nova 2 Lite. The model is config (`MODEL_ID`), like the region, so
+moving to Claude once the account gets access is one value, with no code change.
+
+Note: a `global.` inference profile lets Bedrock run the request in any region it chooses. Fine
+here (no data-residency rule, see above). If one appears, use a geographic profile (`eu.`) instead.

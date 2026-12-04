@@ -1,0 +1,17 @@
+"""The agent's settings, read once from environment variables. Missing settings fail loudly."""
+
+from dataclasses import dataclass
+
+from common.config import require_env
+
+
+@dataclass(frozen=True)
+class AgentSettings:
+    # Where the model runs. Not the Runtime's region: see the ADR 0001 amendment.
+    model_region: str
+    # A Bedrock model or inference profile ID, e.g. global.amazon.nova-2-lite-v1:0
+    model_id: str
+
+    @classmethod
+    def from_env(cls) -> "AgentSettings":
+        return cls(model_region=require_env("MODEL_REGION"), model_id=require_env("MODEL_ID"))
