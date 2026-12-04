@@ -204,3 +204,61 @@ def test_discovery_url_output_matches_what_the_runtime_trusts(template):
         "CustomJWTAuthorizer"
     ]["DiscoveryUrl"]
     assert template["Outputs"]["DiscoveryUrl"]["Value"] == runtime_url
+
+
+# ---------------------------------------------------------------- the Gateway (issue #11)
+def _jwt_authorizer(resource):
+    return resource["Properties"]["AuthorizerConfiguration"]["CustomJWTAuthorizer"]
+
+
+def test_gateway_trusts_exactly_what_the_runtime_trusts(template):
+    gateway = template["Resources"]["Gateway"]
+    runtime = template["Resources"]["AgentRuntime"]
+    assert gateway["Properties"]["AuthorizerType"] == "CUSTOM_JWT"
+    assert _jwt_authorizer(gateway) == _jwt_authorizer(runtime)
+
+
+def test_gateway_role_may_only_invoke_the_get_order_tool(template):
+    role = template["Resources"]["GatewayRole"]
+    statements = _role_statements(role)
+    assert [_as_list(s["Action"]) for s in statements] == [["lambda:InvokeFunction"]]
+    assert statements[0]["Resource"] == {"GetAtt": "GetOrderFunction.Arn"}
+
+
+def test_gateway_role_can_only_be_taken_by_agentcore_in_this_account(template):
+    trust = template["Resources"]["GatewayRole"]["Properties"]["AssumeRolePolicyDocument"]
+    (statement,) = trust["Statement"]
+    assert statement["Principal"] == {"Service": "bedrock-agentcore.amazonaws.com"}
+    assert statement["Condition"]["StringEquals"]["aws:SourceAccount"] == {"Ref": "AWS::AccountId"}
+
+
+def _tool_schemas(template):
+    targets = _of_type(template, "AWS::BedrockAgentCore::GatewayTarget")
+    return [
+        tool
+        for target in targets.values()
+        for tool in target["Properties"]["TargetConfiguration"]["Mcp"]["Lambda"]["ToolSchema"][
+            "InlinePayload"
+        ]
+    ]
+
+
+def test_the_model_never_sees_a_user_id_argument(template):
+    # ADR 0002: the model chooses WHAT to look up, never FOR WHOM. The interceptor adds userId.
+    tools = _tool_schemas(template)
+    assert tools, "expected at least one tool"
+    for tool in tools:
+        arguments = {name.lower() for name in tool["InputSchema"]["Properties"]}
+        assert not arguments & {"userid", "user_id", "sub", "email", "customerid"}, tool["Name"]
+
+
+def test_get_order_takes_only_an_order_id(template):
+    (tool,) = [t for t in _tool_schemas(template) if t["Name"] == "get_order"]
+    assert set(tool["InputSchema"]["Properties"]) == {"orderId"}
+    assert tool["InputSchema"]["Required"] == ["orderId"]
+
+
+def test_targets_call_tools_as_the_gateway_role(template):
+    for name, target in _of_type(template, "AWS::BedrockAgentCore::GatewayTarget").items():
+        providers = target["Properties"]["CredentialProviderConfigurations"]
+        assert providers == [{"CredentialProviderType": "GATEWAY_IAM_ROLE"}], name

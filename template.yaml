@@ -149,6 +149,82 @@ Resources:
       LogGroupName: !Sub /aws/lambda/${AWS::StackName}-get-order
       RetentionInDays: 14
 
+  # ------------------------------------------------------------ the Gateway (arrows 4-5)
+  # One MCP endpoint for all the agent's tools. It checks the caller's token, and later runs
+  # the interceptor (userId := sub) before any tool sees the request.
+  GatewayRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: AgentCore Gateway - may invoke the get_order tool and nothing else.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: bedrock-agentcore.amazonaws.com
+            Action: sts:AssumeRole
+            Condition: # confused-deputy guard, as for the Runtime role
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub arn:aws:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:gateway/*
+      Policies:
+        - PolicyName: invoke-tools
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # The only principal that may call the tool. Calling the Lambda directly would
+              # skip the token check and the interceptor (ADR 0002, defense in depth).
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt GetOrderFunction.Arn
+
+  Gateway:
+    Type: AWS::BedrockAgentCore::Gateway
+    Properties:
+      Name: !Sub ${AWS::StackName}-tools
+      Description: The support agent's tools, behind our Cognito login.
+      RoleArn: !GetAtt GatewayRole.Arn
+      ProtocolType: MCP
+      # Same trust as the Runtime: only access tokens from our pool, issued to our app client.
+      # The agent will call the Gateway with the customer's own token (step 3 of #11).
+      AuthorizerType: CUSTOM_JWT
+      AuthorizerConfiguration:
+        CustomJWTAuthorizer:
+          DiscoveryUrl: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}/.well-known/openid-configuration
+          AllowedClients: [!Ref UserPoolClient]
+
+  GetOrderTarget:
+    Type: AWS::BedrockAgentCore::GatewayTarget
+    Properties:
+      GatewayIdentifier: !GetAtt Gateway.GatewayIdentifier
+      # Tools are named <target>___<tool>, so the model sees "orders___get_order".
+      Name: orders
+      Description: The customer's orders (read only).
+      CredentialProviderConfigurations:
+        - CredentialProviderType: GATEWAY_IAM_ROLE
+      TargetConfiguration:
+        Mcp:
+          Lambda:
+            LambdaArn: !GetAtt GetOrderFunction.Arn
+            # What the model sees. No userId here, on purpose: the model chooses WHAT to look
+            # up, never FOR WHOM. A field it can't see is a field it can't be talked into
+            # filling. The interceptor adds userId from the token (ADR 0002).
+            ToolSchema:
+              InlinePayload:
+                - Name: get_order
+                  Description: >
+                    Look up one of the signed-in customer's own orders by its order ID.
+                    Returns the order's status, item and creation date, or "not found".
+                    The customer is already identified; never ask who they are.
+                  InputSchema:
+                    Type: object
+                    Properties:
+                      orderId:
+                        Type: string
+                        Description: The order ID the customer gave, e.g. "123" or "A-1001".
+                    Required: [orderId]
+
   # ------------------------------------------------------------ the agent (arrows 2-3)
   # The identity the agent runs as. Written by hand: the AgentCore CLI would create a broad role.
   AgentRuntimeRole:
@@ -258,6 +334,9 @@ Resources:
         MODEL_ID: !Ref ModelInferenceProfile
 
 Outputs:
+  GatewayUrl:
+    Description: The MCP endpoint of the agent's tools (POST JSON-RPC with a bearer token).
+    Value: !GetAtt Gateway.GatewayUrl
   AgentRuntimeArn:
     Description: Pass to `aws bedrock-agentcore invoke-agent-runtime --agent-runtime-arn`.
     Value: !GetAtt AgentRuntime.AgentRuntimeArn
