@@ -1,6 +1,6 @@
 # STATUS
 
-_Updated 2026-12-04._
+_Updated 2026-12-08._
 
 ## Where it stands
 
@@ -40,7 +40,16 @@ Flow diagram: `docs/design/phase1-gateway-steps.png`.
    latency on every request and custom auth code where every bug is a hole. (Lambda authorizers
    are an API Gateway feature; in AgentCore, custom logic goes in the interceptor.)
 
+## Phase 3: the hand-built loop on AWS (issue #15)
+
+| Step | State |
+|---|---|
+| 1. Bedrock adapter (`src/scratch_agent/bedrock_llm.py`), run locally | built, not yet run on real Bedrock |
+| 2. The loop as a second agent on the Runtime | next |
+| 3. Session memory in DynamoDB (the `Store` Protocol) | |
+| 4. Traces to CloudWatch | |
+| 5. The eval against both deployed agents | |
+
 ## Next
 
-- Track C step 1: raw agent loop, no framework, on Ollama. Predict first: what does the model
-  return on a tool call, where does memory live, cost of turn 20 vs turn 1?
+- Run step 1 on real Bedrock, then step 2.
