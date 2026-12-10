@@ -45,7 +45,7 @@ Flow diagram: `docs/design/phase1-gateway-steps.png`.
 | Step | State |
 |---|---|
 | 1. Bedrock adapter (`src/scratch_agent/bedrock_llm.py`), run locally | done, run on real Bedrock (Nova 2 Lite) |
-| 2. The loop as a second agent on the Runtime | code built (`src/scratch_agent/main.py`, `build/scratch.zip`); AWS resources: you, console first |
+| 2. The loop as a second agent on the Runtime | works on AWS (created in the console, 2026-12-10); now in `template.yaml`, not yet deployed from it |
 | 3. Session memory in DynamoDB (the `Store` Protocol) | |
 | 4. Traces to CloudWatch | |
 | 5. The eval against both deployed agents | |
@@ -63,6 +63,12 @@ Flow diagram: `docs/design/phase1-gateway-steps.png`.
   means the run ended with text; only an outcome grader catches this. The prompt and the tool
   list must come from one source.
 
+### Step 2 results (2026-12-10, "Where is my order 123?", created in the console)
+
+- 200, `answered`, 2 turns, `orders___get_order`, 2,282 in / 46 out tokens.
+- Without the header allowlist: our code answered 401, AgentCore returned it as **424**.
+- Invoked before READY: AgentCore's own 500, no runtime log stream (the code never ran).
+
 ### Decided for step 2
 
 - `get_order` is required: if it's missing from the Gateway's `tools/list`, the request fails
@@ -72,5 +78,5 @@ Flow diagram: `docs/design/phase1-gateway-steps.png`.
 
 ## Next
 
-- Step 2: create the role and Runtime in the console, invoke it, then write them in
-  `template.yaml` and delete the console versions.
+- Step 2: delete the console Runtime and role, deploy `ScratchRuntime` from the template,
+  invoke it again.
