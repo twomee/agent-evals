@@ -1,6 +1,6 @@
 # STATUS
 
-_Updated 2026-12-04._
+_Updated 2026-12-10._
 
 ## Where it stands
 
@@ -40,7 +40,36 @@ Flow diagram: `docs/design/phase1-gateway-steps.png`.
    latency on every request and custom auth code where every bug is a hole. (Lambda authorizers
    are an API Gateway feature; in AgentCore, custom logic goes in the interceptor.)
 
+## Phase 3: the hand-built loop on AWS (issue #15)
+
+| Step | State |
+|---|---|
+| 1. Bedrock adapter (`src/scratch_agent/bedrock_llm.py`), run locally | done, run on real Bedrock (Nova 2 Lite) |
+| 2. The loop as a second agent on the Runtime | next |
+| 3. Session memory in DynamoDB (the `Store` Protocol) | |
+| 4. Traces to CloudWatch | |
+| 5. The eval against both deployed agents | |
+
+### Step 1 results (2026-12-10, "What is 17% of 230?")
+
+| Run | Turns | Input tokens | Result |
+|---|---|---|---|
+| With 3 tools | 2 | 2,320 (~1,150 per turn) | called `calculate`, answered 39.1 |
+| `--no-tools` | 1 | 103 | wrote a fake tool call as text; the loop said `answered` |
+
+- **The tools cost ~1,050 input tokens per turn**, about 10x the question and system prompt.
+  Likely mostly Bedrock's own tool-use instructions, not our schemas (not yet measured).
+- **The prompt named tools that weren't sent, so the model invented one.** `answered` only
+  means the run ended with text; only an outcome grader catches this. The prompt and the tool
+  list must come from one source.
+
+### Decided for step 2
+
+- `get_order` is required: if it's missing from the Gateway's `tools/list`, the request fails
+  with 503 before the model is called. Cost: general questions fail too while it's down.
+- Gateway timeout/5xx: retry, then 503. Gateway 401/403: 401, no retry. Empty `tools/list`:
+  500 and alert.
+
 ## Next
 
-- Track C step 1: raw agent loop, no framework, on Ollama. Predict first: what does the model
-  return on a tool call, where does memory live, cost of turn 20 vs turn 1?
+- Step 2: the loop as a second agent on the Runtime, tools from the Gateway.

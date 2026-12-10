@@ -12,7 +12,7 @@ resolution-markers = [
 name = "agent-evals"
 version = "0.1.0"
 source = { virtual = "." }
-default-groups = ["agent", "dev", "interceptor"]
+default-groups = ["agent", "dev", "interceptor", "scratch"]
 
 [package.dev-dependencies]
 agent = [
@@ -30,6 +30,10 @@ dev = [
 ]
 interceptor = [
     { name = "pyjwt", extra = ["crypto"] },
+]
+scratch = [
+    { name = "agent-from-scratch" },
+    { name = "boto3" },
 ]
 
 [package.metadata]
@@ -49,6 +53,19 @@ dev = [
     { name = "ruff" },
 ]
 interceptor = [{ name = "pyjwt", extras = ["crypto"], specifier = ">=2.10,<3" }]
+scratch = [
+    { name = "agent-from-scratch", git = "https://github.com/twomee/agent-from-scratch?tag=v0.2.0" },
+    { name = "boto3", specifier = ">=1.40,<2" },
+]
+
+[[package]]
+name = "agent-from-scratch"
+version = "0.2.0"
+source = { git = "https://github.com/twomee/agent-from-scratch?tag=v0.2.0#d6bd7f84435c637ba3c400df67b8b86985278120" }
+dependencies = [
+    { name = "httpx" },
+    { name = "mcp" },
+]
 
 [[package]]
 name = "annotated-types"
