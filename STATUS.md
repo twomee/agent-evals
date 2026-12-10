@@ -45,7 +45,7 @@ Flow diagram: `docs/design/phase1-gateway-steps.png`.
 | Step | State |
 |---|---|
 | 1. Bedrock adapter (`src/scratch_agent/bedrock_llm.py`), run locally | done, run on real Bedrock (Nova 2 Lite) |
-| 2. The loop as a second agent on the Runtime | next |
+| 2. The loop as a second agent on the Runtime | code built (`src/scratch_agent/main.py`, `build/scratch.zip`); AWS resources: you, console first |
 | 3. Session memory in DynamoDB (the `Store` Protocol) | |
 | 4. Traces to CloudWatch | |
 | 5. The eval against both deployed agents | |
@@ -72,4 +72,5 @@ Flow diagram: `docs/design/phase1-gateway-steps.png`.
 
 ## Next
 
-- Step 2: the loop as a second agent on the Runtime, tools from the Gateway.
+- Step 2: create the role and Runtime in the console, invoke it, then write them in
+  `template.yaml` and delete the console versions.

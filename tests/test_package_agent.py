@@ -93,3 +93,33 @@ def test_missing_uv_fails_loudly(monkeypatch, tmp_path):
 
     with pytest.raises(PackagingError, match="uv"):
         package_agent.install_dependencies(tmp_path / "deps")
+
+
+# ---------------------------------------------------------------- the hand-built agent's zip
+def test_scratch_zip_has_its_own_code_and_not_the_strands_agent():
+    package = package_agent.PACKAGES["scratch"]
+    assert "scratch_runtime_main.py" in package.code
+    assert "agent" not in package.code and "tools" not in package.code
+    assert package.group == "scratch"
+
+
+def test_s3_key_uses_the_agents_prefix():
+    assert s3_key("a" * 64, "scratch") == "scratch/aaaaaaaaaaaaaaaa.zip"
+
+
+def test_git_dependencies_are_split_from_the_wheels():
+    lines = [
+        "# comment",
+        "agent-from-scratch @ git+https://github.com/x/agent-from-scratch@abc",
+        "    # via scratch",
+        "httpx==0.29.0",
+        "",
+    ]
+    wheels, source = package_agent.split_requirements(lines, ("agent-from-scratch",))
+    assert wheels == ["httpx==0.29.0"]
+    assert source == ["agent-from-scratch @ git+https://github.com/x/agent-from-scratch@abc"]
+
+
+def test_a_source_package_missing_from_the_lock_fails_loudly():
+    with pytest.raises(PackagingError, match="agent-from-scratch"):
+        package_agent.split_requirements(["httpx==0.29.0"], ("agent-from-scratch",))
