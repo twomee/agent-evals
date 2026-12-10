@@ -77,7 +77,10 @@ sam deploy --guided          # stack name: agent-evals-dev, region: eu-central-1
 Answer `AllowPasswordSignInFromCli=true` in dev to get test tokens from the CLI. Keep it
 `false` in prod. `--guided` saves your answers to `samconfig.toml`, which is gitignored.
 For a new zip after that, pass all overrides again (they replace the saved ones):
-`sam deploy --parameter-overrides AllowPasswordSignInFromCli=true AgentCodeBucket=<bucket> AgentCodeKey=<s3 key>`
+`sam deploy --parameter-overrides AllowPasswordSignInFromCli=true AgentCodeBucket=<bucket> AgentCodeKey=<s3 key> ScratchCodeKey=<scratch s3 key>`
+
+There are two agents, each with its own zip: the Strands agent (`package_agent.py`, key
+`agent/...`) and the hand-built loop (`package_agent.py --agent scratch`, key `scratch/...`).
 
 **`sam delete` does not delete the user pool.** It has `DeletionPolicy: Retain`, because a new
 pool gives every user a new `sub` (ADR 0002). Delete it by hand when you really mean it:

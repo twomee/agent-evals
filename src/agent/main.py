@@ -13,6 +13,7 @@ from bedrock_agentcore.runtime import BedrockAgentCoreApp, RequestContext
 
 from agent.settings import AgentSettings
 from agent.support_agent import answer, build_agent, gateway_tools
+from common.support import authorization_header
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
@@ -44,10 +45,7 @@ def invoke(payload: Any, context: RequestContext) -> dict[str, str]:
 
 
 def _authorization(context: RequestContext | None) -> str | None:
-    headers = (context.request_headers if context else None) or {}
-    # Header names are case-insensitive; don't depend on how the Runtime spells it.
-    value = next((v for k, v in headers.items() if k.lower() == "authorization"), None)
-    return value if value and value.strip() else None
+    return authorization_header(context.request_headers if context else None)
 
 
 def serve() -> None:

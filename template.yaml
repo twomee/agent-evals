@@ -25,6 +25,12 @@ Parameters:
     Description: >
       S3 key of the zip, as printed by scripts/package_agent.py. It is named by the zip's hash,
       so new code means a new key, and CloudFormation knows to update the Runtime.
+  ScratchCodeKey:
+    Type: String
+    AllowedPattern: "^scratch/[0-9a-f]{16}\\.zip$"
+    Description: >
+      S3 key of the hand-built agent's zip, as printed by
+      `scripts/package_agent.py --agent scratch`. Same bucket as AgentCodeKey.
   ModelRegion:
     Type: String
     Default: il-central-1
@@ -383,6 +389,112 @@ Resources:
         MODEL_ID: !Ref ModelInferenceProfile
         GATEWAY_URL: !GetAtt Gateway.GatewayUrl
 
+  # ------------------------------------------------------------ the hand-built agent (Phase 3)
+  # The same agent job as AgentRuntime, but the loop is agent-from-scratch's, not Strands'.
+  # Its own Runtime and role, so the two deploy, fail and hold permissions independently.
+  ScratchRuntimeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      # No RoleName: CloudFormation names it, so it can create a replacement before deleting
+      # the old one. A fixed name would collide with itself on replacement.
+      Description: The hand-built agent on AgentCore Runtime - may call one model, and log.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: bedrock-agentcore.amazonaws.com
+            Action: sts:AssumeRole
+            Condition: # confused-deputy guard, as for AgentRuntimeRole
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub arn:aws:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:*
+      Policies:
+        - PolicyName: invoke-one-model
+          PolicyDocument:
+            Version: "2012-10-17"
+            # The same three hops as AgentRuntimeRole, but InvokeModel only: the hand-built
+            # loop calls Converse, which doesn't stream.
+            Statement:
+              - Sid: TheProfileInTheModelRegion
+                Effect: Allow
+                Action: bedrock:InvokeModel
+                Resource: !Sub arn:aws:bedrock:${ModelRegion}:${AWS::AccountId}:inference-profile/${ModelInferenceProfile}
+              - Sid: TheModelInTheModelRegion
+                Effect: Allow
+                Action: bedrock:InvokeModel
+                Resource: !Sub arn:aws:bedrock:${ModelRegion}::foundation-model/${FoundationModel}
+                Condition:
+                  StringLike:
+                    bedrock:InferenceProfileArn: !Sub arn:aws:bedrock:${ModelRegion}:${AWS::AccountId}:inference-profile/${ModelInferenceProfile}
+              - Sid: TheModelWhereverGlobalRoutingSendsIt
+                Effect: Allow
+                Action: bedrock:InvokeModel
+                Resource: !Sub arn:aws:bedrock:::foundation-model/${FoundationModel}
+                Condition:
+                  StringEquals:
+                    aws:RequestedRegion: unspecified
+                  StringLike:
+                    bedrock:InferenceProfileArn: !Sub arn:aws:bedrock:${ModelRegion}:${AWS::AccountId}:inference-profile/${ModelInferenceProfile}
+        - PolicyName: observability
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement: # same as AgentRuntimeRole
+              - Effect: Allow
+                Action: [logs:CreateLogGroup, logs:DescribeLogStreams]
+                Resource: !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/bedrock-agentcore/runtimes/*
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/bedrock-agentcore/runtimes/*:log-stream:*
+              - Effect: Allow
+                Action: logs:DescribeLogGroups
+                Resource: !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:*
+              - Effect: Allow
+                Action:
+                  - xray:PutTraceSegments
+                  - xray:PutTelemetryRecords
+                  - xray:GetSamplingRules
+                  - xray:GetSamplingTargets
+                Resource: "*" # X-Ray has no resource-level permissions for these actions
+              - Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: "*" # PutMetricData has no resource ARN; the namespace limits it
+                Condition:
+                  StringEquals:
+                    cloudwatch:namespace: bedrock-agentcore
+
+  ScratchRuntime:
+    Type: AWS::BedrockAgentCore::Runtime
+    Properties:
+      AgentRuntimeName: !Join ["_", [!Join ["_", !Split ["-", !Ref AWS::StackName]], scratch]]
+      Description: The hand-built agent loop (src/scratch_agent), deployed as a code zip.
+      RoleArn: !GetAtt ScratchRuntimeRole.Arn
+      AgentRuntimeArtifact:
+        CodeConfiguration:
+          Code:
+            S3:
+              Bucket: !Ref AgentCodeBucket
+              Prefix: !Ref ScratchCodeKey
+          Runtime: PYTHON_3_12 # matches PYTHON_VERSION in scripts/package_agent.py
+          EntryPoint: [scratch_runtime_main.py]
+      NetworkConfiguration:
+        NetworkMode: PUBLIC
+      ProtocolConfiguration: HTTP
+      # Same callers as AgentRuntime: only access tokens from our pool, issued to our client.
+      AuthorizerConfiguration:
+        CustomJWTAuthorizer:
+          DiscoveryUrl: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}/.well-known/openid-configuration
+          AllowedClients: [!Ref UserPoolClient]
+      # Without this the Runtime drops the token, and our code answers 401 (seen 2026-12-10:
+      # AgentCore returned it as 424).
+      RequestHeaderConfiguration:
+        RequestHeaderAllowlist: [Authorization]
+      EnvironmentVariables:
+        MODEL_REGION: !Ref ModelRegion
+        MODEL_ID: !Ref ModelInferenceProfile
+        GATEWAY_URL: !GetAtt Gateway.GatewayUrl
+
 Outputs:
   GatewayUrl:
     Description: The MCP endpoint of the agent's tools (POST JSON-RPC with a bearer token).
@@ -390,6 +502,9 @@ Outputs:
   AgentRuntimeArn:
     Description: Pass to `aws bedrock-agentcore invoke-agent-runtime --agent-runtime-arn`.
     Value: !GetAtt AgentRuntime.AgentRuntimeArn
+  ScratchRuntimeArn:
+    Description: The hand-built agent. Call it like AgentRuntimeArn (README, "Call the deployed agent").
+    Value: !GetAtt ScratchRuntime.AgentRuntimeArn
   OrdersTableName:
     Value: !Ref OrdersTable
   GetOrderFunctionName:

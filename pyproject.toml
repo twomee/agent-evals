@@ -12,9 +12,11 @@ agent = [
     "bedrock-agentcore>=1.18.1,<2",
     "strands-agents>=1.15,<2",
 ]
-# The hand-built loop from agent-from-scratch (Phase 3), pinned to a release tag.
+# The hand-built agent (Phase 3): the loop from agent-from-scratch, pinned to a release tag,
+# Bedrock through boto3, and the Runtime's HTTP shell. Packaged into the second Runtime's zip.
 scratch = [
     "agent-from-scratch",
+    "bedrock-agentcore>=1.18.1,<2",
     "boto3>=1.40,<2",
 ]
 dev = [
