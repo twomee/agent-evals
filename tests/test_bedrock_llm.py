@@ -251,6 +251,20 @@ def test_ask_runs_the_loop_with_bedrock_and_local_tools(monkeypatch, capsys):
     assert "answered, 2 turns" in out
 
 
+def test_ask_with_no_tools_sends_no_tool_config(monkeypatch, capsys):
+    from scratch_agent import ask
+
+    fake = FakeBedrock(reply({"text": "39.1"}))
+    monkeypatch.setenv("MODEL_REGION", "il-central-1")
+    monkeypatch.setenv("MODEL_ID", MODEL)
+    monkeypatch.setattr(ask.boto3, "client", lambda *a, **k: fake)
+
+    ask.main(["--no-tools", "What is 17% of 230?"])
+
+    assert "toolConfig" not in fake.requests[0]
+    assert "answered, 1 turns" in capsys.readouterr().out
+
+
 def test_ask_without_settings_exits_with_the_missing_name(monkeypatch):
     from scratch_agent import ask
 
