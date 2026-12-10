@@ -67,5 +67,5 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.0
       - name: Dependency vulnerability scan (pip-audit)
         run: |
-          uv export --locked --no-hashes --no-emit-project > requirements-audit.txt
+          uv export --locked --no-hashes --no-emit-project --no-emit-package agent-from-scratch > requirements-audit.txt
           uvx pip-audit --strict -r requirements-audit.txt
