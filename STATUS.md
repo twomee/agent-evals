@@ -45,8 +45,8 @@ Flow diagram: `docs/design/phase1-gateway-steps.png`.
 | Step | State |
 |---|---|
 | 1. Bedrock adapter (`src/scratch_agent/bedrock_llm.py`), run locally | done, run on real Bedrock (Nova 2 Lite) |
-| 2. The loop as a second agent on the Runtime | works on AWS (created in the console, 2026-12-10); now in `template.yaml`, not yet deployed from it |
-| 3. Session memory in DynamoDB (the `Store` Protocol) | |
+| 2. The loop as a second agent on the Runtime | done: deployed from `template.yaml` (`ScratchRuntime`), 200 answered, 2 turns |
+| 3. Session memory in DynamoDB (the `Store` Protocol) | next |
 | 4. Traces to CloudWatch | |
 | 5. The eval against both deployed agents | |
 
@@ -78,5 +78,6 @@ Flow diagram: `docs/design/phase1-gateway-steps.png`.
 
 ## Next
 
-- Step 2: delete the console Runtime and role, deploy `ScratchRuntime` from the template,
-  invoke it again.
+- Step 3: session memory in DynamoDB (the `Store` Protocol).
+- The eval (step 5) reads runtime ARNs from the stack outputs, never hardcoded: a replaced
+  Runtime gets a new ARN (seen 2026-12-10, console -> template).
