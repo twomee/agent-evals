@@ -1,6 +1,6 @@
 # STATUS
 
-_Updated 2026-12-08._
+_Updated 2026-12-10._
 
 ## Where it stands
 
@@ -44,12 +44,33 @@ Flow diagram: `docs/design/phase1-gateway-steps.png`.
 
 | Step | State |
 |---|---|
-| 1. Bedrock adapter (`src/scratch_agent/bedrock_llm.py`), run locally | built, not yet run on real Bedrock |
+| 1. Bedrock adapter (`src/scratch_agent/bedrock_llm.py`), run locally | done, run on real Bedrock (Nova 2 Lite) |
 | 2. The loop as a second agent on the Runtime | next |
 | 3. Session memory in DynamoDB (the `Store` Protocol) | |
 | 4. Traces to CloudWatch | |
 | 5. The eval against both deployed agents | |
 
+### Step 1 results (2026-12-10, "What is 17% of 230?")
+
+| Run | Turns | Input tokens | Result |
+|---|---|---|---|
+| With 3 tools | 2 | 2,320 (~1,150 per turn) | called `calculate`, answered 39.1 |
+| `--no-tools` | 1 | 103 | wrote a fake tool call as text; the loop said `answered` |
+
+- **The tools cost ~1,050 input tokens per turn**, about 10x the question and system prompt.
+  Likely mostly Bedrock's own tool-use instructions, not our schemas (not yet measured).
+- **The prompt named tools that weren't sent, so the model invented one.** `answered` only
+  means the run ended with text; only an outcome grader catches this. The prompt and the tool
+  list must come from one source.
+
+### Decided for step 2
+
+- `get_order` is required: if it's missing from the Gateway's `tools/list`, the request fails
+  with 503 before the model is called. Cost: general questions fail too while it's down.
+- Gateway timeout/5xx: retry, then 503. Gateway 401/403: 401, no retry. Empty `tools/list`:
+  500 and alert.
+
 ## Next
 
-- Run step 1 on real Bedrock, then step 2.
+- Merge agent-from-scratch PR #32, tag v0.2.0, move the pin to the tag. Merge PR #16.
+- Step 2: the loop as a second agent on the Runtime, tools from the Gateway.
