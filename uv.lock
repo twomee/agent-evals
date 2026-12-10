@@ -54,14 +54,14 @@ dev = [
 ]
 interceptor = [{ name = "pyjwt", extras = ["crypto"], specifier = ">=2.10,<3" }]
 scratch = [
-    { name = "agent-from-scratch", git = "https://github.com/twomee/agent-from-scratch?rev=1818577d13432142d8c9cccaa40b836fa47741f9" },
+    { name = "agent-from-scratch", git = "https://github.com/twomee/agent-from-scratch?tag=v0.2.0" },
     { name = "boto3", specifier = ">=1.40,<2" },
 ]
 
 [[package]]
 name = "agent-from-scratch"
 version = "0.2.0"
-source = { git = "https://github.com/twomee/agent-from-scratch?rev=1818577d13432142d8c9cccaa40b836fa47741f9#1818577d13432142d8c9cccaa40b836fa47741f9" }
+source = { git = "https://github.com/twomee/agent-from-scratch?tag=v0.2.0#d6bd7f84435c637ba3c400df67b8b86985278120" }
 dependencies = [
     { name = "httpx" },
     { name = "mcp" },

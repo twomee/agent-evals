@@ -12,7 +12,7 @@ agent = [
     "bedrock-agentcore>=1.18.1,<2",
     "strands-agents>=1.15,<2",
 ]
-# The hand-built loop from agent-from-scratch (Phase 3), pinned to one commit.
+# The hand-built loop from agent-from-scratch (Phase 3), pinned to a release tag.
 scratch = [
     "agent-from-scratch",
     "boto3>=1.40,<2",
@@ -35,7 +35,7 @@ default-groups = ["dev", "agent", "interceptor", "scratch"]
 
 [tool.uv.sources]
 # A commit, not a branch: the same code on every install. Moves to a tag once released.
-agent-from-scratch = { git = "https://github.com/twomee/agent-from-scratch", rev = "1818577d13432142d8c9cccaa40b836fa47741f9" }
+agent-from-scratch = { git = "https://github.com/twomee/agent-from-scratch", tag = "v0.2.0" }
 
 [tool.ruff]
 line-length = 100

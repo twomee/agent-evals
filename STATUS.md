@@ -72,5 +72,4 @@ Flow diagram: `docs/design/phase1-gateway-steps.png`.
 
 ## Next
 
-- Merge agent-from-scratch PR #32, tag v0.2.0, move the pin to the tag. Merge PR #16.
 - Step 2: the loop as a second agent on the Runtime, tools from the Gateway.
