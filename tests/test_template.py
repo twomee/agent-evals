@@ -133,11 +133,31 @@ def _as_list(value):
     return value if isinstance(value, list) else [value]
 
 
-def test_agent_role_can_only_be_taken_by_agentcore_in_this_account(template):
-    trust = template["Resources"]["AgentRuntimeRole"]["Properties"]["AssumeRolePolicyDocument"]
+AGENT_ROLES = ["AgentRuntimeRole", "ScratchRuntimeRole"]
+RUNTIMES = {"AgentRuntime": "runtime_main.py", "ScratchRuntime": "scratch_runtime_main.py"}
+
+
+@pytest.mark.parametrize("role_name", AGENT_ROLES)
+def test_agent_role_can_only_be_taken_by_agentcore_in_this_account(template, role_name):
+    trust = template["Resources"][role_name]["Properties"]["AssumeRolePolicyDocument"]
     (statement,) = trust["Statement"]
     assert statement["Principal"] == {"Service": "bedrock-agentcore.amazonaws.com"}
     assert statement["Condition"]["StringEquals"]["aws:SourceAccount"] == {"Ref": "AWS::AccountId"}
+
+
+def _bedrock_statements(role):
+    return [
+        s
+        for s in _role_statements(role)
+        if any(a.startswith("bedrock") for a in _as_list(s["Action"]))
+    ]
+
+
+def test_hand_built_role_may_invoke_but_not_stream(template):
+    # Converse doesn't stream (decision 15): the streaming action would be unused access.
+    bedrock = _bedrock_statements(template["Resources"]["ScratchRuntimeRole"])
+    assert {a for s in bedrock for a in _as_list(s["Action"])} == {"bedrock:InvokeModel"}
+    assert len(bedrock) == 3  # profile, model in its region, model wherever global routing goes
 
 
 def test_agent_role_may_invoke_models_and_nothing_else_in_bedrock(template):
@@ -154,8 +174,9 @@ def test_agent_role_may_invoke_models_and_nothing_else_in_bedrock(template):
         assert "*" not in statement["Resource"]["Sub"], statement["Sid"]
 
 
-def test_the_global_model_is_only_reachable_through_our_profile(template):
-    role = template["Resources"]["AgentRuntimeRole"]
+@pytest.mark.parametrize("role_name", AGENT_ROLES)
+def test_the_global_model_is_only_reachable_through_our_profile(template, role_name):
+    role = template["Resources"][role_name]
     (global_model,) = [
         s for s in _role_statements(role) if s.get("Sid") == "TheModelWhereverGlobalRoutingSendsIt"
     ]
@@ -163,17 +184,21 @@ def test_the_global_model_is_only_reachable_through_our_profile(template):
     assert "bedrock:InferenceProfileArn" in global_model["Condition"]["StringLike"]
 
 
-def test_no_wildcard_actions_in_the_agent_role(template):
-    role = template["Resources"]["AgentRuntimeRole"]
+@pytest.mark.parametrize("role_name", AGENT_ROLES)
+def test_no_wildcard_actions_in_the_agent_role(template, role_name):
+    role = template["Resources"][role_name]
     for statement in _role_statements(role):
         for action in _as_list(statement["Action"]):
             assert not action.endswith("*"), action
 
 
-def test_runtime_runs_our_entry_point_with_the_model_from_parameters(template):
-    props = template["Resources"]["AgentRuntime"]["Properties"]
+@pytest.mark.parametrize(("runtime_name", "entry_point"), RUNTIMES.items())
+def test_runtime_runs_our_entry_point_with_the_model_from_parameters(
+    template, runtime_name, entry_point
+):
+    props = template["Resources"][runtime_name]["Properties"]
     code = props["AgentRuntimeArtifact"]["CodeConfiguration"]
-    assert code["EntryPoint"] == ["runtime_main.py"]
+    assert code["EntryPoint"] == [entry_point]
     assert code["Runtime"] == "PYTHON_3_12"
     assert props["EnvironmentVariables"] == {
         "MODEL_REGION": {"Ref": "ModelRegion"},
@@ -182,17 +207,19 @@ def test_runtime_runs_our_entry_point_with_the_model_from_parameters(template):
     }
 
 
-def test_runtime_python_matches_the_packaging_script(template):
+@pytest.mark.parametrize("runtime_name", RUNTIMES)
+def test_runtime_python_matches_the_packaging_script(template, runtime_name):
     import package_agent
 
-    runtime = template["Resources"]["AgentRuntime"]["Properties"]["AgentRuntimeArtifact"]
+    runtime = template["Resources"][runtime_name]["Properties"]["AgentRuntimeArtifact"]
     expected = "PYTHON_" + package_agent.PYTHON_VERSION.replace(".", "_")
     assert runtime["CodeConfiguration"]["Runtime"] == expected
 
 
-def test_runtime_accepts_only_tokens_from_our_pool_and_client(template):
+@pytest.mark.parametrize("runtime_name", RUNTIMES)
+def test_runtime_accepts_only_tokens_from_our_pool_and_client(template, runtime_name):
     # Arrow 2: people call the agent with a Cognito access token, never with IAM credentials.
-    jwt = template["Resources"]["AgentRuntime"]["Properties"]["AuthorizerConfiguration"][
+    jwt = template["Resources"][runtime_name]["Properties"]["AuthorizerConfiguration"][
         "CustomJWTAuthorizer"
     ]
     assert "${UserPool}" in jwt["DiscoveryUrl"]["Sub"]
@@ -344,7 +371,27 @@ def test_interceptor_requirements_match_the_lock_file():
     assert pins(committed) == pins(exported), "run: uv export --locked --only-group interceptor ..."
 
 
-def test_runtime_forwards_only_the_authorization_header(template):
+@pytest.mark.parametrize("runtime_name", RUNTIMES)
+def test_runtime_forwards_only_the_authorization_header(template, runtime_name):
     # The agent calls the Gateway with the customer's own token (arrow 4); nothing else passes.
-    config = template["Resources"]["AgentRuntime"]["Properties"]["RequestHeaderConfiguration"]
+    config = template["Resources"][runtime_name]["Properties"]["RequestHeaderConfiguration"]
     assert config == {"RequestHeaderAllowlist": ["Authorization"]}
+
+
+def test_each_runtime_runs_as_its_own_role(template):
+    roles = {
+        name: template["Resources"][name]["Properties"]["RoleArn"]["GetAtt"] for name in RUNTIMES
+    }
+    assert roles == {
+        "AgentRuntime": "AgentRuntimeRole.Arn",
+        "ScratchRuntime": "ScratchRuntimeRole.Arn",
+    }
+
+
+def test_scratch_code_key_matches_what_the_packager_prints(template):
+    import re
+
+    import package_agent
+
+    pattern = template["Parameters"]["ScratchCodeKey"]["AllowedPattern"]
+    assert re.fullmatch(pattern, package_agent.s3_key("a" * 64, "scratch"))
