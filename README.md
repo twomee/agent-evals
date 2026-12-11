@@ -79,6 +79,11 @@ Answer `AllowPasswordSignInFromCli=true` in dev to get test tokens from the CLI.
 For a new zip after that, pass all overrides again (they replace the saved ones):
 `sam deploy --parameter-overrides AllowPasswordSignInFromCli=true AgentCodeBucket=<bucket> AgentCodeKey=<s3 key> ScratchCodeKey=<scratch s3 key>`
 
+**After any change to `template.yaml`, run `sam build` first.** `sam deploy` deploys the
+built copy in `.aws-sam/build/`, not `template.yaml`. Skipping the build deploys the old
+template (seen 2026-12-11: the new zip needed `SESSIONS_TABLE`, the stale template didn't set
+it, the Runtime exited at start-up, and CloudFormation rolled back).
+
 There are two agents, each with its own zip: the Strands agent (`package_agent.py`, key
 `agent/...`) and the hand-built loop (`package_agent.py --agent scratch`, key `scratch/...`).
 
