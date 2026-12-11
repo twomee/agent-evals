@@ -1,6 +1,6 @@
 # STATUS
 
-_Updated 2026-12-10._
+_Updated 2026-12-11._
 
 ## Where it stands
 
@@ -46,7 +46,7 @@ Flow diagram: `docs/design/phase1-gateway-steps.png`.
 |---|---|
 | 1. Bedrock adapter (`src/scratch_agent/bedrock_llm.py`), run locally | done, run on real Bedrock (Nova 2 Lite) |
 | 2. The loop as a second agent on the Runtime | done: deployed from `template.yaml` (`ScratchRuntime`), 200 answered, 2 turns |
-| 3. Session memory in DynamoDB (the `Store` Protocol) | next |
+| 3. Session memory in DynamoDB | done: `SessionsTable` in `template.yaml`, deployed, tested over 3 turns |
 | 4. Traces to CloudWatch | |
 | 5. The eval against both deployed agents | |
 
@@ -76,8 +76,25 @@ Flow diagram: `docs/design/phase1-gateway-steps.png`.
 - Gateway timeout/5xx: retry, then 503. Gateway 401/403: 401, no retry. Empty `tools/list`:
   500 and alert.
 
+### Step 3 results (2026-12-11, built in the console first, then the template)
+
+| Turn | Question | Model calls | Input tokens | Tool | `history_turns` |
+|---|---|---|---|---|---|
+| 1 | order 123 | 2 | 2,277 | `get_order` | 0 |
+| 2 | follow-up | 1 | 1,162 | none | 1 |
+| 3 | "order 2" | 2 | 2,531 | `get_order` | 2 |
+
+- **Memory works, and costs:** turn 3 vs turn 1 is +254 tokens, the history paid on each call.
+- **The model decides whether to call a tool, memory or not.** Turn 2 answered from the
+  previous answer. Stale data is a risk to measure in step 5.
+- **Deploy incident:** `sam deploy` without `sam build` deployed the old built template with
+  the new zip; the Runtime exited on the missing `SESSIONS_TABLE` and CloudFormation rolled
+  back. Fail-fast settings caught it before any request. README now says to build first.
+- **Console drift:** the deploy replaced the console policy of the same name and the console
+  env vars; the new table started empty (no data copied).
+
 ## Next
 
-- Step 3: session memory in DynamoDB (the `Store` Protocol).
+- Step 4: traces to CloudWatch.
 - The eval (step 5) reads runtime ARNs from the stack outputs, never hardcoded: a replaced
   Runtime gets a new ARN (seen 2026-12-10, console -> template).
