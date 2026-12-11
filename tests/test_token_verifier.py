@@ -5,7 +5,7 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from interceptors.token_verifier import CognitoTokenVerifier, InvalidTokenError
+from common.token_verifier import CognitoTokenVerifier, InvalidTokenError
 
 ISSUER = "https://cognito-idp.eu-central-1.amazonaws.com/eu-central-1_TEST"
 CLIENT = "our-app-client"

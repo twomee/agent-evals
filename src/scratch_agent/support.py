@@ -2,16 +2,23 @@
 
 No HTTP and no AgentCore here, so all of it is tested with fakes.
 
-    payload --> check the prompt --> open the Gateway (customer's token) --> tools/list
-            --> get_order there? --> run_agent(prompt, bedrock_llm, tools) --> Reply
+    payload --> check the prompt --> load the session's earlier turns (step 3)
+            --> open the Gateway (customer's token) --> tools/list --> get_order there?
+            --> run_agent(prompt, bedrock_llm, tools, history) --> save the turn --> Reply
 
 Every way it can fail maps to one status (decided for step 2, see STATUS.md):
     bad prompt                 400   the caller's fault; costs no model call
+    bad session id             400   the caller's fault; never reaches DynamoDB
+    session can't be loaded    503   without its history the answer could be wrong
     Gateway unreachable        503   after one retry; the caller may try again later
     get_order missing          503   the core tool: without it the agent would guess
     Gateway lists no tools     500   a setup bug, not an outage; retrying won't help
     model unreachable          503   the loop stopped with llm_error
     loop gave up               500   max_turns, loop_detected, ...: no answer to give
+
+Saving the turn can fail after the model answered: the answer still goes back (200), with
+session_saved=false, because it was already produced and paid for. The next question just
+won't remember this turn.
 """
 
 import logging
@@ -27,6 +34,7 @@ from agent_from_scratch.shared.result import AgentResult
 from agent_from_scratch.shared.tools import Tool
 
 from common.support import SYSTEM_PROMPT, InvalidRequestError, extract_prompt
+from scratch_agent.sessions import InvalidSessionError, SessionStore, SessionStoreError
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +56,15 @@ ToolboxOpener = Callable[[], AbstractContextManager[Toolbox]]
 class Reply:
     status: int
     body: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Session:
+    """Whose conversation this is. user_id comes from the VERIFIED token, never the payload."""
+
+    store: SessionStore
+    user_id: str
+    session_id: str
 
 
 class ToolsUnavailableError(Exception):
@@ -76,27 +93,54 @@ def answer(
     open_toolbox: ToolboxOpener,
     llm: LLMFn,
     *,
+    session: Session | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> Reply:
-    """Answer one request. Bad input never opens the Gateway or calls the model."""
+    """Answer one request. Bad input never opens the Gateway or calls the model.
+
+    session None: a one-shot question (no earlier turns, nothing saved).
+    """
     try:
         prompt = extract_prompt(payload)
     except InvalidRequestError as error:
         return Reply(400, {"error": str(error)})
+
+    # Before the Gateway and the model: if the history is gone, fail before anything costs.
+    try:
+        history = session.store.load(session.user_id, session.session_id) if session else []
+    except InvalidSessionError as error:
+        return Reply(400, {"error": str(error)})
+    except SessionStoreError as error:
+        logger.error("session load failed: %s", error)
+        return Reply(503, {"error": "the conversation is unavailable, try again later"})
 
     try:
         with ExitStack() as stack:
             toolbox = _connect(stack, open_toolbox, sleep)
             tools = _list_tools(toolbox)
             check_tools(tools)
-            result = run_agent(prompt, llm, tools, system_prompt=SYSTEM_PROMPT)
+            result = run_agent(prompt, llm, tools, system_prompt=SYSTEM_PROMPT, history=history)
     except ToolsMisconfiguredError as error:
         logger.error("tools misconfigured: %s", error)
         return Reply(500, {"error": "the agent is not set up correctly"})
     except ToolsUnavailableError as error:
         logger.warning("tools unavailable: %s", error)
         return Reply(503, {"error": "order lookup is unavailable, try again later"})
-    return _reply(result)
+
+    saved = _save_turn(session, prompt, result)
+    return _reply(result, history_turns=len(history) // 2, session_saved=saved)
+
+
+def _save_turn(session: Session | None, prompt: str, result: AgentResult) -> bool:
+    """Save question + answer as one turn. Only answered turns: a failed one has no answer."""
+    if session is None or result.stop_reason != "answered" or not result.answer:
+        return False
+    try:
+        session.store.save_turn(session.user_id, session.session_id, prompt, result.answer.strip())
+    except SessionStoreError as error:
+        logger.error("session save failed, the answer still goes back: %s", error)
+        return False
+    return True
 
 
 def _connect(stack: ExitStack, open_toolbox: ToolboxOpener, sleep) -> Toolbox:
@@ -121,7 +165,7 @@ def _list_tools(toolbox: Toolbox) -> dict[str, Tool]:
         ) from error
 
 
-def _reply(result: AgentResult) -> Reply:
+def _reply(result: AgentResult, *, history_turns: int, session_saved: bool) -> Reply:
     # Metadata only (names and counts, no user text): the eval reads it for trajectory and cost.
     meta = {
         "stop_reason": result.stop_reason,
@@ -129,6 +173,8 @@ def _reply(result: AgentResult) -> Reply:
         "tools": [call.name for call in result.tool_calls],
         "input_tokens": result.input_tokens,
         "output_tokens": result.output_tokens,
+        "history_turns": history_turns,  # earlier turns sent: input_tokens grows with it
+        "session_saved": session_saved,
     }
     if result.stop_reason == "answered" and result.answer:
         return Reply(200, {"response": result.answer.strip(), **meta})

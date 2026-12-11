@@ -18,10 +18,12 @@ scratch = [
     "agent-from-scratch",
     "bedrock-agentcore>=1.18.1,<2",
     "boto3>=1.40,<2",
+    "pyjwt[crypto]>=2.10,<3",
 ]
 dev = [
     "boto3",
     "cfn-lint",
+    "moto[dynamodb]>=5,<6",
     "pre-commit",
     "pytest",
     "pytest-cov",
@@ -37,7 +39,7 @@ default-groups = ["dev", "agent", "interceptor", "scratch"]
 
 [tool.uv.sources]
 # A commit, not a branch: the same code on every install. Moves to a tag once released.
-agent-from-scratch = { git = "https://github.com/twomee/agent-from-scratch", tag = "v0.2.0" }
+agent-from-scratch = { git = "https://github.com/twomee/agent-from-scratch", tag = "v0.3.0" }
 
 [tool.ruff]
 line-length = 100

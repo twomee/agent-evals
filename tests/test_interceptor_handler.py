@@ -4,7 +4,7 @@ import pytest
 
 import interceptors.handler as handler
 from common.config import MissingSettingError
-from interceptors.token_verifier import InvalidTokenError
+from common.token_verifier import InvalidTokenError
 
 
 class FakeVerifier:
