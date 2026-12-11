@@ -4,8 +4,9 @@ The Runtime calls POST /invocations with the JSON payload and GET /ping for heal
 BedrockAgentCoreApp serves both; it's only the HTTP shell, the same one the Strands agent uses,
 so the two agents differ only in their loop.
 
-Run locally from src/:
-    MODEL_REGION=... MODEL_ID=... GATEWAY_URL=... uv run python -m scratch_agent.main
+Run locally from src/ (every setting in settings.py must be set):
+    MODEL_REGION=... MODEL_ID=... GATEWAY_URL=... SESSIONS_TABLE=... AWS_REGION=... \
+    COGNITO_ISSUER=... APP_CLIENT_ID=... uv run python -m scratch_agent.main
 (add LOCAL_PORT=8081 if something else already uses 8080)
 """
 
@@ -19,9 +20,11 @@ from bedrock_agentcore.runtime import BedrockAgentCoreApp, RequestContext
 from starlette.responses import JSONResponse
 
 from common.support import authorization_header, bearer_token
+from common.token_verifier import CognitoTokenVerifier, InvalidTokenError
 from scratch_agent.bedrock_llm import bedrock_llm, client_config
+from scratch_agent.sessions import DynamoSessionStore
 from scratch_agent.settings import ScratchSettings
-from scratch_agent.support import answer
+from scratch_agent.support import Session, answer
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
@@ -45,6 +48,17 @@ _llm = bedrock_llm(
     _settings.model_id,
 )
 
+# Step 3. The `sub` becomes the sessions' DynamoDB key, so it must be one we verified
+# ourselves: if the Runtime's JWT check were ever removed, a forged token still can't read
+# another user's conversation. Same verifier as the Gateway interceptor (common/).
+_verifier = CognitoTokenVerifier(_settings.cognito_issuer, _settings.app_client_id)
+# Shared like the Bedrock client: it holds no user data, only the Runtime role's credentials.
+_sessions = DynamoSessionStore(
+    boto3.resource("dynamodb", region_name=_settings.sessions_region).Table(
+        _settings.sessions_table
+    )
+)
+
 
 @app.entrypoint
 def invoke(payload: Any, context: RequestContext) -> JSONResponse:
@@ -55,8 +69,19 @@ def invoke(payload: Any, context: RequestContext) -> JSONResponse:
         logger.warning("invoke refused: no Authorization header reached the agent")
         return JSONResponse({"error": "not authorized"}, status_code=401)
 
+    try:
+        user_id = _verifier.verify(authorization)
+    except InvalidTokenError as error:
+        logger.warning("invoke refused: %s", error)  # the reason, never the token
+        return JSONResponse({"error": "not authorized"}, status_code=401)
+
+    # The Runtime's own session id: one id for routing, logs and the store. Without one
+    # (a local call), the question is answered without memory.
+    session_id = context.session_id if context else None
+    session = Session(_sessions, user_id, session_id) if session_id else None
+
     token = bearer_token(authorization)  # McpToolbox adds "Bearer " itself
-    reply = answer(payload, lambda: McpToolbox(_settings.gateway_url, token), _llm)
+    reply = answer(payload, lambda: McpToolbox(_settings.gateway_url, token), _llm, session=session)
     # Log the outcome, not the conversation or the token: both can hold personal data.
     logger.info("invoke status=%s stop=%s", reply.status, reply.body.get("stop_reason"))
     return JSONResponse(reply.body, status_code=reply.status)

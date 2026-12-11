@@ -36,6 +36,7 @@ scratch = [
     { name = "agent-from-scratch" },
     { name = "bedrock-agentcore" },
     { name = "boto3" },
+    { name = "pyjwt", extra = ["crypto"] },
 ]
 
 [package.metadata]
@@ -60,6 +61,7 @@ scratch = [
     { name = "agent-from-scratch", git = "https://github.com/twomee/agent-from-scratch?tag=v0.3.0" },
     { name = "bedrock-agentcore", specifier = ">=1.18.1,<2" },
     { name = "boto3", specifier = ">=1.40,<2" },
+    { name = "pyjwt", extras = ["crypto"], specifier = ">=2.10,<3" },
 ]
 
 [[package]]

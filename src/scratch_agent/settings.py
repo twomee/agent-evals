@@ -13,6 +13,12 @@ class ScratchSettings:
     model_id: str
     # The Gateway's MCP endpoint (template output GatewayUrl): where the agent's tools are.
     gateway_url: str
+    # Step 3: the DynamoDB table with the sessions, in the Runtime's own region.
+    sessions_table: str
+    sessions_region: str
+    # Step 3: the agent verifies the caller's token itself, to get a `sub` it can use as a key.
+    cognito_issuer: str
+    app_client_id: str
 
     @classmethod
     def from_env(cls) -> "ScratchSettings":
@@ -20,4 +26,10 @@ class ScratchSettings:
             model_region=require_env("MODEL_REGION"),
             model_id=require_env("MODEL_ID"),
             gateway_url=require_env("GATEWAY_URL"),
+            sessions_table=require_env("SESSIONS_TABLE"),
+            # AWS_REGION is set by the Runtime itself. Required, never guessed: a table name
+            # in the wrong region is a "table not found" on the first request.
+            sessions_region=require_env("AWS_REGION"),
+            cognito_issuer=require_env("COGNITO_ISSUER"),
+            app_client_id=require_env("APP_CLIENT_ID"),
         )

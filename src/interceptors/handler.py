@@ -1,6 +1,6 @@
 """Lambda entry point of the Gateway REQUEST interceptor: the guard at every tool's door.
 
-Glue only: read the Gateway's event, verify the caller's token (token_verifier), apply the
+Glue only: read the Gateway's event, verify the caller's token (common.token_verifier), apply the
 rules (identity_guard), answer in the Gateway's format. Event and output shapes are from the
 AgentCore "Gateway interceptors" docs (interceptorInputVersion / interceptorOutputVersion 1.0).
 Gateway may retry an interceptor, so this must be idempotent: overwriting userId always is.
@@ -10,8 +10,8 @@ import logging
 from typing import Any
 
 from common.config import require_env
+from common.token_verifier import CognitoTokenVerifier, InvalidTokenError
 from interceptors.identity_guard import USER_ID_ARGUMENT, Deny, guard
-from interceptors.token_verifier import CognitoTokenVerifier, InvalidTokenError
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)

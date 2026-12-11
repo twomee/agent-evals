@@ -10,8 +10,11 @@ from agent_from_scratch.shared.tools import Tool
 
 from common.config import MissingSettingError
 from common.support import SYSTEM_PROMPT, authorization_header, bearer_token
+from common.token_verifier import InvalidTokenError
+from scratch_agent.sessions import InvalidSessionError, SessionStoreError
 from scratch_agent.settings import ScratchSettings
 from scratch_agent.support import (
+    Session,
     ToolsMisconfiguredError,
     ToolsUnavailableError,
     answer,
@@ -19,7 +22,15 @@ from scratch_agent.support import (
 )
 
 GATEWAY = "https://gw.example/mcp"
-ENV = {"MODEL_REGION": "il-central-1", "MODEL_ID": "global.m", "GATEWAY_URL": GATEWAY}
+ENV = {
+    "MODEL_REGION": "il-central-1",
+    "MODEL_ID": "global.m",
+    "GATEWAY_URL": GATEWAY,
+    "SESSIONS_TABLE": "sessions",
+    "AWS_REGION": "eu-central-1",
+    "COGNITO_ISSUER": "https://cognito-idp.eu-central-1.amazonaws.com/pool",
+    "APP_CLIENT_ID": "client",
+}
 SCHEMA = {"type": "function", "function": {"name": "orders___get_order", "parameters": {}}}
 
 
@@ -67,7 +78,7 @@ def scripted_llm(*replies):
     queue = list(replies)
 
     def llm(messages, schemas):
-        llm.requests.append((messages, schemas))
+        llm.requests.append(([dict(m) for m in messages], schemas))  # a copy: the loop appends
         item = queue.pop(0)
         if isinstance(item, Exception):
             raise item
@@ -90,6 +101,33 @@ def calls_get_order(order_id):
 
 
 NO_WAIT = {"sleep": lambda seconds: None}
+
+
+class FakeStore:
+    """The SessionStore Protocol in memory. Can fail on load or save, records every save."""
+
+    def __init__(self, turns=None, load_error=None, save_error=None):
+        self.turns = {key: list(value) for key, value in (turns or {}).items()}
+        self.load_error, self.save_error = load_error, save_error
+        self.loads, self.saves = [], []
+
+    def load(self, user_id, session_id):
+        self.loads.append((user_id, session_id))
+        if self.load_error:
+            raise self.load_error
+        messages = []
+        for question, answer_text in self.turns.get((user_id, session_id), []):
+            messages += [
+                {"role": "user", "content": question},
+                {"role": "assistant", "content": answer_text},
+            ]
+        return messages
+
+    def save_turn(self, user_id, session_id, question, answer_text):
+        if self.save_error:
+            raise self.save_error
+        self.saves.append((user_id, session_id, question, answer_text))
+        self.turns.setdefault((user_id, session_id), []).append((question, answer_text))
 
 
 # ---------------------------------------------------------------- shared helpers
@@ -157,7 +195,8 @@ class TestAnswer:
         llm = scripted_llm(says("Which order?"))
         reply = answer({"prompt": "my secret address"}, opener(FakeToolbox()), llm, **NO_WAIT)
         assert set(reply.body) == {
-            "response", "stop_reason", "turns", "tools", "input_tokens", "output_tokens"
+            "response", "stop_reason", "turns", "tools", "input_tokens", "output_tokens",
+            "history_turns", "session_saved",
         }  # fmt: skip
         assert "secret" not in str({k: v for k, v in reply.body.items() if k != "response"})
 
@@ -220,11 +259,24 @@ def main(monkeypatch):
     for name, value in ENV.items():
         monkeypatch.setenv(name, value)
     sys.modules.pop("scratch_agent.main", None)
-    return importlib.import_module("scratch_agent.main")
+    module = importlib.import_module("scratch_agent.main")
+    monkeypatch.setattr(module, "_verifier", FakeVerifier())
+    monkeypatch.setattr(module, "_sessions", FakeStore())
+    return module
 
 
-def context(headers):
-    return SimpleNamespace(request_headers=headers)
+def context(headers, session_id=None):
+    return SimpleNamespace(request_headers=headers, session_id=session_id)
+
+
+class FakeVerifier:
+    """Accepts "Bearer <name>" and returns sub-<name>, like a verified token's `sub`."""
+
+    def verify(self, authorization):
+        scheme, _, token = (authorization or "").partition(" ")
+        if scheme != "Bearer" or not token or token == "forged":  # noqa: S105 - a test name
+            raise InvalidTokenError("rejected")
+        return f"sub-{token}"
 
 
 class TestEntryPoint:
@@ -267,3 +319,113 @@ class TestEntryPoint:
         monkeypatch.setattr(main, "serve", lambda: started.append(True))
         runpy.run_path("src/scratch_runtime_main.py", run_name="__main__")
         assert started == [True]
+
+
+# ---------------------------------------------------------------- sessions (step 3)
+class TestSessions:
+    def test_earlier_turns_go_between_the_system_prompt_and_the_question(self):
+        store = FakeStore({("alice", "s1"): [("Where is order 42?", "It shipped.")]})
+        llm = scripted_llm(says("Yesterday."))
+
+        reply = answer(
+            {"prompt": "When?"}, opener(FakeToolbox()), llm,
+            session=Session(store, "alice", "s1"), **NO_WAIT,
+        )  # fmt: skip
+
+        assert reply.status == 200
+        assert llm.requests[0][0] == [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": "Where is order 42?"},
+            {"role": "assistant", "content": "It shipped."},
+            {"role": "user", "content": "When?"},
+        ]
+        assert reply.body["history_turns"] == 1
+
+    def test_an_answered_turn_is_saved_as_question_and_answer(self):
+        store = FakeStore()
+        llm = scripted_llm(calls_get_order("42"), says("  Order 42 has shipped. "))
+
+        reply = answer(
+            {"prompt": "Where is order 42?"}, opener(FakeToolbox()), llm,
+            session=Session(store, "alice", "s1"), **NO_WAIT,
+        )  # fmt: skip
+
+        # Only the text: the tool call and the order data are not stored.
+        assert store.saves == [("alice", "s1", "Where is order 42?", "Order 42 has shipped.")]
+        assert reply.body["session_saved"] is True
+
+    def test_a_turn_without_an_answer_is_not_saved(self):
+        store = FakeStore()
+        llm = scripted_llm(*[calls_get_order("42")] * 10)  # loop_detected
+        reply = answer(
+            {"prompt": "hi"}, opener(FakeToolbox()), llm,
+            session=Session(store, "alice", "s1"), **NO_WAIT,
+        )  # fmt: skip
+        assert reply.status == 500
+        assert store.saves == [] and reply.body["session_saved"] is False
+
+    def test_load_failure_is_503_before_the_gateway_or_the_model(self):
+        store = FakeStore(load_error=SessionStoreError("ResourceNotFoundException"))
+        open_toolbox, llm = opener(), scripted_llm()
+        reply = answer(
+            {"prompt": "hi"}, open_toolbox, llm,
+            session=Session(store, "alice", "s1"), **NO_WAIT,
+        )  # fmt: skip
+        assert reply.status == 503
+        assert open_toolbox.calls == 0 and llm.requests == []
+        assert "Resource" not in reply.body["error"]  # the cause stays in our logs
+
+    def test_a_bad_session_id_is_400(self):
+        store = FakeStore(load_error=InvalidSessionError("bad id"))
+        reply = answer(
+            {"prompt": "hi"}, opener(), scripted_llm(),
+            session=Session(store, "alice", "a#b"), **NO_WAIT,
+        )  # fmt: skip
+        assert reply.status == 400
+
+    def test_save_failure_still_returns_the_answer(self):
+        store = FakeStore(save_error=SessionStoreError("ProvisionedThroughputExceeded"))
+        reply = answer(
+            {"prompt": "hi"}, opener(FakeToolbox()), scripted_llm(says("Hello")),
+            session=Session(store, "alice", "s1"), **NO_WAIT,
+        )  # fmt: skip
+        assert reply.status == 200
+        assert reply.body["response"] == "Hello"
+        assert reply.body["session_saved"] is False
+
+    def test_no_session_is_a_one_shot_question(self):
+        reply = answer(
+            {"prompt": "hi"}, opener(FakeToolbox()), scripted_llm(says("Hello")), **NO_WAIT
+        )
+        assert reply.status == 200
+        assert reply.body["history_turns"] == 0 and reply.body["session_saved"] is False
+
+
+class TestEntryPointSessions:
+    def test_the_session_is_keyed_by_the_verified_sub_and_the_runtime_session_id(
+        self, main, monkeypatch
+    ):
+        monkeypatch.setattr(main, "McpToolbox", lambda url, token: FakeToolbox())
+        monkeypatch.setattr(main, "_llm", lambda messages, schemas: says("Hi!"))
+
+        # A user_id in the payload is ignored: identity comes only from the verified token.
+        main.invoke(
+            {"prompt": "hello", "user_id": "victim"},
+            context({"Authorization": "Bearer alice"}, session_id="s1"),
+        )
+
+        assert main._sessions.loads == [("sub-alice", "s1")]
+        assert main._sessions.saves[0][:2] == ("sub-alice", "s1")
+
+    def test_a_token_that_fails_verification_is_401_before_anything_runs(self, main, monkeypatch):
+        monkeypatch.setattr(main, "McpToolbox", lambda *a: pytest.fail("opened the Gateway"))
+        response = main.invoke({"prompt": "hi"}, context({"Authorization": "Bearer forged"}))
+        assert response.status_code == 401
+        assert main._sessions.loads == []
+
+    def test_no_runtime_session_id_runs_without_memory(self, main, monkeypatch):
+        monkeypatch.setattr(main, "McpToolbox", lambda url, token: FakeToolbox())
+        monkeypatch.setattr(main, "_llm", lambda messages, schemas: says("Hi!"))
+        response = main.invoke({"prompt": "hi"}, context({"Authorization": "Bearer alice"}))
+        assert response.status_code == 200
+        assert main._sessions.loads == [] and main._sessions.saves == []
