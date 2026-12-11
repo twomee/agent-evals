@@ -123,6 +123,32 @@ Resources:
       PointInTimeRecoverySpecification:
         PointInTimeRecoveryEnabled: true
 
+  # The hand-built agent's conversations (Phase 3 step 3, src/scratch_agent/sessions.py).
+  # One item per turn: PK = USER#<sub>, SK = SESSION#<session id>#<time>. The user is in the
+  # key, so a read can only reach that user's rows.
+  # No TableName: CloudFormation names it, so a replacement can't collide with the old table.
+  SessionsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST # tiny, bursty traffic (eval runs): $0 when idle
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      # The code writes expires_at (epoch seconds, 7 days ahead). DynamoDB deletes expired
+      # turns for free, lazily, so the code also skips expired turns when it reads.
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+      # No point-in-time recovery, unlike OrdersTable: sessions live 7 days and losing them
+      # costs a forgotten conversation, not data. PITR would bill for backups of throwaway rows.
+
   GetOrderFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -397,7 +423,7 @@ Resources:
     Properties:
       # No RoleName: CloudFormation names it, so it can create a replacement before deleting
       # the old one. A fixed name would collide with itself on replacement.
-      Description: The hand-built agent on AgentCore Runtime - may call one model, and log.
+      Description: The hand-built agent on AgentCore Runtime - one model, its sessions table, logs.
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
@@ -437,6 +463,18 @@ Resources:
                     aws:RequestedRegion: unspecified
                   StringLike:
                     bedrock:InferenceProfileArn: !Sub arn:aws:bedrock:${ModelRegion}:${AWS::AccountId}:inference-profile/${ModelInferenceProfile}
+        # Step 3: exactly what sessions.py calls. Query = load, PutItem = save. No Scan,
+        # GetItem, UpdateItem or DeleteItem: a bug or a takeover can't read the whole table or
+        # erase conversations. One table, by ARN, never "*".
+        # Not per user (dynamodb:LeadingKeys): the role belongs to the Runtime, not to the
+        # user, so per-user isolation is the key built from the verified sub, in our code.
+        - PolicyName: sessions-table
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:Query, dynamodb:PutItem]
+                Resource: !GetAtt SessionsTable.Arn
         - PolicyName: observability
           PolicyDocument:
             Version: "2012-10-17"
@@ -494,6 +532,14 @@ Resources:
         MODEL_REGION: !Ref ModelRegion
         MODEL_ID: !Ref ModelInferenceProfile
         GATEWAY_URL: !GetAtt Gateway.GatewayUrl
+        # Step 3. References, not copied values: if the table or the pool is replaced, the
+        # Runtime gets the new name on the same deploy. AWS_REGION is set by the Runtime itself.
+        SESSIONS_TABLE: !Ref SessionsTable
+        # The agent verifies the caller's token again (common/token_verifier.py): the `sub` is
+        # the sessions key, so it must be checked where it is used. Same pool and client as the
+        # Runtime's own authorizer above.
+        COGNITO_ISSUER: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
+        APP_CLIENT_ID: !Ref UserPoolClient
 
 Outputs:
   GatewayUrl:
@@ -507,6 +553,9 @@ Outputs:
     Value: !GetAtt ScratchRuntime.AgentRuntimeArn
   OrdersTableName:
     Value: !Ref OrdersTable
+  SessionsTableName:
+    Description: The hand-built agent's conversations. Explore items to see PK = USER#<sub>.
+    Value: !Ref SessionsTable
   GetOrderFunctionName:
     Value: !Ref GetOrderFunction
   UserPoolId:

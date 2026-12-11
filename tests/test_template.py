@@ -1,5 +1,6 @@
 """Guardrails on template.yaml for mistakes AWS accepts silently."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -200,11 +201,16 @@ def test_runtime_runs_our_entry_point_with_the_model_from_parameters(
     code = props["AgentRuntimeArtifact"]["CodeConfiguration"]
     assert code["EntryPoint"] == [entry_point]
     assert code["Runtime"] == "PYTHON_3_12"
-    assert props["EnvironmentVariables"] == {
-        "MODEL_REGION": {"Ref": "ModelRegion"},
-        "MODEL_ID": {"Ref": "ModelInferenceProfile"},
-        "GATEWAY_URL": {"GetAtt": "Gateway.GatewayUrl"},
-    }
+    # Both agents get the same model and tools, so the comparison is about the loop only.
+    # (The hand-built one has more: its sessions settings, tested below.)
+    assert (
+        props["EnvironmentVariables"].items()
+        >= {
+            "MODEL_REGION": {"Ref": "ModelRegion"},
+            "MODEL_ID": {"Ref": "ModelInferenceProfile"},
+            "GATEWAY_URL": {"GetAtt": "Gateway.GatewayUrl"},
+        }.items()
+    )
 
 
 @pytest.mark.parametrize("runtime_name", RUNTIMES)
@@ -395,3 +401,54 @@ def test_scratch_code_key_matches_what_the_packager_prints(template):
 
     pattern = template["Parameters"]["ScratchCodeKey"]["AllowedPattern"]
     assert re.fullmatch(pattern, package_agent.s3_key("a" * 64, "scratch"))
+
+
+# ---------------------------------------------------------------- step 3: sessions
+def _scratch_policy(template, name):
+    role = template["Resources"]["ScratchRuntimeRole"]["Properties"]
+    return next(p for p in role["Policies"] if p["PolicyName"] == name)["PolicyDocument"]
+
+
+def test_sessions_are_keyed_by_user_then_session_and_expire(template):
+    table = template["Resources"]["SessionsTable"]["Properties"]
+    keys = {k["KeyType"]: k["AttributeName"] for k in table["KeySchema"]}
+    assert keys == {"HASH": "PK", "RANGE": "SK"}
+    # The name sessions.py writes; any other name and nothing is ever deleted.
+    assert table["TimeToLiveSpecification"] == {"AttributeName": "expires_at", "Enabled": True}
+    assert "TableName" not in table  # replaceable without a name collision
+
+
+def test_hand_built_role_may_only_load_and_save_its_own_sessions_table(template):
+    statements = _scratch_policy(template, "sessions-table")["Statement"]
+    assert statements == [
+        {
+            "Effect": "Allow",
+            "Action": ["dynamodb:Query", "dynamodb:PutItem"],
+            "Resource": {"GetAtt": "SessionsTable.Arn"},
+        }
+    ]
+
+
+def test_no_other_policy_of_the_hand_built_role_touches_dynamodb(template):
+    role = template["Resources"]["ScratchRuntimeRole"]["Properties"]
+    for policy in role["Policies"]:
+        if policy["PolicyName"] == "sessions-table":
+            continue
+        assert "dynamodb" not in str(policy), policy["PolicyName"]
+
+
+def test_scratch_runtime_sets_every_setting_the_code_requires(template):
+    # A setting the code requires but the template forgets is a Runtime that never starts.
+    settings = (TEMPLATE_PATH.parent / "src/scratch_agent/settings.py").read_text()
+    required = set(re.findall(r'require_env\("([A-Z_]+)"\)', settings))
+    provided = set(template["Resources"]["ScratchRuntime"]["Properties"]["EnvironmentVariables"])
+    assert required - provided == {"AWS_REGION"}  # the only one the Runtime sets itself
+
+
+def test_scratch_agent_verifies_tokens_against_what_its_runtime_trusts(template):
+    runtime = template["Resources"]["ScratchRuntime"]["Properties"]
+    env = runtime["EnvironmentVariables"]
+    trusted = runtime["AuthorizerConfiguration"]["CustomJWTAuthorizer"]
+    assert env["COGNITO_ISSUER"] == template["Outputs"]["Issuer"]["Value"]
+    assert [env["APP_CLIENT_ID"]] == trusted["AllowedClients"]
+    assert env["SESSIONS_TABLE"] == {"Ref": "SessionsTable"}
