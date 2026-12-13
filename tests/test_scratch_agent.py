@@ -3,10 +3,12 @@ import runpy
 import sys
 from types import SimpleNamespace
 
+import boto3
 import pytest
 from agent_from_scratch.manual.llm import LLMError
 from agent_from_scratch.mcp_tools.client import McpConnectionError
 from agent_from_scratch.shared.tools import Tool
+from moto import mock_aws
 
 from common.config import MissingSettingError
 from common.support import SYSTEM_PROMPT, authorization_header, bearer_token
@@ -20,6 +22,7 @@ from scratch_agent.support import (
     answer,
     check_tools,
 )
+from scratch_agent.telemetry import TelemetryConfigError
 
 GATEWAY = "https://gw.example/mcp"
 ENV = {
@@ -30,7 +33,9 @@ ENV = {
     "AWS_REGION": "eu-central-1",
     "COGNITO_ISSUER": "https://cognito-idp.eu-central-1.amazonaws.com/pool",
     "APP_CLIENT_ID": "client",
+    "TRACE_HMAC_SECRET": "trace-hmac-key",
 }
+FAKE_AWS = {"AWS_ACCESS_KEY_ID": "testing", "AWS_SECRET_ACCESS_KEY": "testing"}
 SCHEMA = {"type": "function", "function": {"name": "orders___get_order", "parameters": {}}}
 
 
@@ -256,10 +261,15 @@ class TestAnswer:
 # ---------------------------------------------------------------- the HTTP entry point
 @pytest.fixture
 def main(monkeypatch):
-    for name, value in ENV.items():
+    for name, value in {**ENV, **FAKE_AWS}.items():
         monkeypatch.setenv(name, value)
     sys.modules.pop("scratch_agent.main", None)
-    module = importlib.import_module("scratch_agent.main")
+    # Start-up reads the trace HMAC key from Secrets Manager: a fake one, in moto.
+    with mock_aws():
+        boto3.client("secretsmanager", region_name=ENV["AWS_REGION"]).create_secret(
+            Name=ENV["TRACE_HMAC_SECRET"], SecretString="k" * 64
+        )
+        module = importlib.import_module("scratch_agent.main")
     monkeypatch.setattr(module, "_verifier", FakeVerifier())
     monkeypatch.setattr(module, "_sessions", FakeStore())
     return module
@@ -280,6 +290,14 @@ class FakeVerifier:
 
 
 class TestEntryPoint:
+    def test_start_up_fails_without_the_trace_key(self, monkeypatch):
+        # No secret in the account (or no permission to read it): the Runtime must not start.
+        for name, value in {**ENV, **FAKE_AWS}.items():
+            monkeypatch.setenv(name, value)
+        sys.modules.pop("scratch_agent.main", None)
+        with mock_aws(), pytest.raises(TelemetryConfigError, match="ResourceNotFoundException"):
+            importlib.import_module("scratch_agent.main")
+
     def test_start_up_fails_without_settings(self, monkeypatch):
         for name in ENV:
             monkeypatch.delenv(name, raising=False)

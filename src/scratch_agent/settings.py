@@ -19,6 +19,9 @@ class ScratchSettings:
     # Step 3: the agent verifies the caller's token itself, to get a `sub` it can use as a key.
     cognito_issuer: str
     app_client_id: str
+    # Step 4: the Secrets Manager secret (ARN or name) holding the key that pseudonymizes ids
+    # in traces (the user's `sub`, tool arguments). See telemetry.py.
+    trace_hmac_secret: str
 
     @classmethod
     def from_env(cls) -> "ScratchSettings":
@@ -32,4 +35,5 @@ class ScratchSettings:
             sessions_region=require_env("AWS_REGION"),
             cognito_issuer=require_env("COGNITO_ISSUER"),
             app_client_id=require_env("APP_CLIENT_ID"),
+            trace_hmac_secret=require_env("TRACE_HMAC_SECRET"),
         )

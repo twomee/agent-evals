@@ -25,6 +25,7 @@ dev = [
     { name = "boto3" },
     { name = "cfn-lint" },
     { name = "moto", extra = ["dynamodb"] },
+    { name = "opentelemetry-sdk" },
     { name = "pre-commit" },
     { name = "pytest" },
     { name = "pytest-cov" },
@@ -36,8 +37,10 @@ interceptor = [
 ]
 scratch = [
     { name = "agent-from-scratch" },
+    { name = "aws-opentelemetry-distro" },
     { name = "bedrock-agentcore" },
     { name = "boto3" },
+    { name = "opentelemetry-api" },
     { name = "pyjwt", extra = ["crypto"] },
 ]
 
@@ -53,6 +56,7 @@ dev = [
     { name = "boto3" },
     { name = "cfn-lint" },
     { name = "moto", extras = ["dynamodb"], specifier = ">=5,<6" },
+    { name = "opentelemetry-sdk", specifier = ">=1.30,<2" },
     { name = "pre-commit" },
     { name = "pytest" },
     { name = "pytest-cov" },
@@ -62,8 +66,10 @@ dev = [
 interceptor = [{ name = "pyjwt", extras = ["crypto"], specifier = ">=2.10,<3" }]
 scratch = [
     { name = "agent-from-scratch", git = "https://github.com/twomee/agent-from-scratch?tag=v0.3.0" },
+    { name = "aws-opentelemetry-distro", specifier = ">=0.18,<1" },
     { name = "bedrock-agentcore", specifier = ">=1.18.1,<2" },
     { name = "boto3", specifier = ">=1.40,<2" },
+    { name = "opentelemetry-api", specifier = ">=1.30,<2" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.10,<3" },
 ]
 
