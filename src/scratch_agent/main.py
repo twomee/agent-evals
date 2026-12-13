@@ -6,7 +6,7 @@ so the two agents differ only in their loop.
 
 Run locally from src/ (every setting in settings.py must be set):
     MODEL_REGION=... MODEL_ID=... GATEWAY_URL=... SESSIONS_TABLE=... AWS_REGION=... \
-    COGNITO_ISSUER=... APP_CLIENT_ID=... uv run python -m scratch_agent.main
+    COGNITO_ISSUER=... APP_CLIENT_ID=... TRACE_HMAC_SECRET=... uv run python -m scratch_agent.main
 (add LOCAL_PORT=8081 if something else already uses 8080)
 """
 
@@ -17,6 +17,7 @@ from typing import Any
 import boto3
 from agent_from_scratch.mcp_tools.client import McpToolbox
 from bedrock_agentcore.runtime import BedrockAgentCoreApp, RequestContext
+from opentelemetry import trace
 from starlette.responses import JSONResponse
 
 from common.support import authorization_header, bearer_token
@@ -25,6 +26,7 @@ from scratch_agent.bedrock_llm import bedrock_llm, client_config
 from scratch_agent.sessions import DynamoSessionStore
 from scratch_agent.settings import ScratchSettings
 from scratch_agent.support import Session, answer
+from scratch_agent.telemetry import Pseudonymizer, Telemetry, load_hmac_key
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
@@ -39,11 +41,27 @@ _settings = ScratchSettings.from_env()
 # ONE Bedrock client for all requests: it holds no customer data, only the Runtime role's
 # credentials, and boto3 clients are thread-safe. Building one per request would only add latency.
 # The Gateway connection is the opposite: it carries the customer's token, so it is per request.
-_llm = bedrock_llm(
-    boto3.client(
-        "bedrock-runtime",
-        region_name=_settings.model_region,
-        config=client_config(MODEL_TIMEOUT_SECONDS),
+# Step 4. The key is read once, here: if it can't be read, the Runtime doesn't start (no
+# request is ever traced with raw ids, or silently not traced). Without the ADOT wrapper
+# (local runs), get_tracer returns a no-op tracer: the same code, no spans.
+_telemetry = Telemetry(
+    trace.get_tracer("scratch_agent"),
+    Pseudonymizer(
+        load_hmac_key(
+            boto3.client("secretsmanager", region_name=_settings.sessions_region),
+            _settings.trace_hmac_secret,
+        )
+    ),
+)
+
+_llm = _telemetry.traced_llm(
+    bedrock_llm(
+        boto3.client(
+            "bedrock-runtime",
+            region_name=_settings.model_region,
+            config=client_config(MODEL_TIMEOUT_SECONDS),
+        ),
+        _settings.model_id,
     ),
     _settings.model_id,
 )
@@ -81,7 +99,13 @@ def invoke(payload: Any, context: RequestContext) -> JSONResponse:
     session = Session(_sessions, user_id, session_id) if session_id else None
 
     token = bearer_token(authorization)  # McpToolbox adds "Bearer " itself
-    reply = answer(payload, lambda: McpToolbox(_settings.gateway_url, token), _llm, session=session)
+    reply = answer(
+        payload,
+        lambda: McpToolbox(_settings.gateway_url, token),
+        _llm,
+        session=session,
+        telemetry=_telemetry,
+    )
     # Log the outcome, not the conversation or the token: both can hold personal data.
     logger.info("invoke status=%s stop=%s", reply.status, reply.body.get("stop_reason"))
     return JSONResponse(reply.body, status_code=reply.status)

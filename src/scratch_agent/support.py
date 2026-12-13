@@ -35,6 +35,7 @@ from agent_from_scratch.shared.tools import Tool
 
 from common.support import SYSTEM_PROMPT, InvalidRequestError, extract_prompt
 from scratch_agent.sessions import InvalidSessionError, SessionStore, SessionStoreError
+from scratch_agent.telemetry import Telemetry
 
 logger = logging.getLogger(__name__)
 
@@ -94,11 +95,13 @@ def answer(
     llm: LLMFn,
     *,
     session: Session | None = None,
+    telemetry: Telemetry | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> Reply:
     """Answer one request. Bad input never opens the Gateway or calls the model.
 
     session None: a one-shot question (no earlier turns, nothing saved).
+    telemetry None: no spans (tests, local runs). `llm` is wrapped by the caller, once.
     """
     try:
         prompt = extract_prompt(payload)
@@ -119,7 +122,7 @@ def answer(
             toolbox = _connect(stack, open_toolbox, sleep)
             tools = _list_tools(toolbox)
             check_tools(tools)
-            result = run_agent(prompt, llm, tools, system_prompt=SYSTEM_PROMPT, history=history)
+            result = _run(prompt, llm, tools, history, session, telemetry)
     except ToolsMisconfiguredError as error:
         logger.error("tools misconfigured: %s", error)
         return Reply(500, {"error": "the agent is not set up correctly"})
@@ -129,6 +132,32 @@ def answer(
 
     saved = _save_turn(session, prompt, result)
     return _reply(result, history_turns=len(history) // 2, session_saved=saved)
+
+
+def _run(
+    prompt: str,
+    llm: LLMFn,
+    tools: dict[str, Tool],
+    history: list[dict],
+    session: Session | None,
+    telemetry: Telemetry | None,
+) -> AgentResult:
+    if telemetry is None:
+        return run_agent(prompt, llm, tools, system_prompt=SYSTEM_PROMPT, history=history)
+    # The span covers the loop only (like Strands' invoke_agent), so the two compare fairly.
+    with telemetry.agent_span(
+        user_id=session.user_id if session else None,
+        session_id=session.session_id if session else None,
+    ) as span:
+        result = run_agent(
+            prompt,
+            llm,
+            telemetry.traced_tools(tools),
+            system_prompt=SYSTEM_PROMPT,
+            history=history,
+        )
+        telemetry.record_result(span, result, history_turns=len(history) // 2)
+        return result
 
 
 def _save_turn(session: Session | None, prompt: str, result: AgentResult) -> bool:
