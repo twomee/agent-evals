@@ -47,7 +47,7 @@ Flow diagram: `docs/design/phase1-gateway-steps.png`.
 | 1. Bedrock adapter (`src/scratch_agent/bedrock_llm.py`), run locally | done, run on real Bedrock (Nova 2 Lite) |
 | 2. The loop as a second agent on the Runtime | done: deployed from `template.yaml` (`ScratchRuntime`), 200 answered, 2 turns |
 | 3. Session memory in DynamoDB | done: `SessionsTable` in `template.yaml`, deployed, tested over 3 turns |
-| 4. Traces to CloudWatch (OpenTelemetry) | in progress: Strands agent traced; the hand-built agent's `OtelTracer` next |
+| 4. Traces to CloudWatch (OpenTelemetry) | done: both agents traced, ids HMAC'd, no conversation in telemetry |
 | 5. The eval against both deployed agents | |
 
 ### Step 1 results (2026-12-10, "What is 17% of 230?")
@@ -105,11 +105,27 @@ Flow diagram: `docs/design/phase1-gateway-steps.png`.
 - **ADOT logged the whole conversation** (question, order data, answer) until content capture was
   turned off; Strands' span events needed a second switch (decision 27).
 
+### Step 4: the hand-built agent's first trace vs Strands' (2026-12-13, one request each)
+
+| | Strands | Hand-built |
+|---|---|---|
+| Spans | 14 (2 are Strands' `execute_event_loop_cycle`) | 15 (+ DynamoDB Query/PutItem, JWKS GET) |
+| Tokens | 2,282 in / 44 out | 2,282 in / 44 out (identical) |
+| `invoke_agent` (the loop) | 3,815 ms | 3,518 ms |
+| Whole request | 7,856 ms | 6,567 ms |
+
+One request each is not a measurement; step 5 runs k times. Both lose ~1.2 s to MCP setup.
+- AgentCore builds each version by running the module once (`snapstart-build` role session,
+  `build-logs` stream) and starts sessions from a memory snapshot: module-level code (reading
+  the key) runs at build time, so a missing permission fails the version, not a request.
+- IAM answers AccessDenied, not NotFound, for a secret that doesn't exist: without permission
+  you can't learn whether it exists.
+
 ## Next
 
 - After step 4: rename `src/agent/` to `src/strands_agent/` (the folder name doesn't say it's
   the Strands agent). Folder only: the Runtime name `support` stays, a new name = new ARN.
-- Step 4: `OtelTracer` for the hand-built loop (spans from the loop's events, HMAC of order id
-  and `sub`), then compare its trace with Strands'.
+- Step 5: the eval of both deployed agents (pass^k, cost, latency), reading traces for the
+  failure analysis.
 - The eval (step 5) reads runtime ARNs from the stack outputs, never hardcoded: a replaced
   Runtime gets a new ARN (seen 2026-12-10, console -> template).
