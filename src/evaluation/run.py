@@ -1,0 +1,151 @@
+"""Evaluate both deployed agents: every task k times each, graded from the answer and the traces.
+
+Run from src/, with a test user's access token in $TOKEN (README, "Get a token"):
+    uv run python -m evaluation.run --k 5
+    uv run python -m evaluation.run --k 1 --agents scratch --tasks-only shipped   # a quick check
+
+It reads the Runtime ARNs from the stack's outputs (never hardcoded: a replaced Runtime has a
+new ARN), calls each agent as the customer would, waits for the runs' spans to reach CloudWatch
+(1-2 minutes), grades, and writes evals/results/<time>/ (runs.jsonl + summary.md).
+
+The order is run-major and alternates agents (run 1: task A strands, task A scratch, task B...),
+so a slow minute of Bedrock or the Gateway hits both agents, not one.
+
+This runner is a WORKFLOW: our code decides every step. For measuring, that's the right design.
+"""
+
+import argparse
+import json
+import os
+import sys
+import time
+from dataclasses import asdict
+from datetime import UTC, datetime
+from pathlib import Path
+
+import boto3
+from agent_from_scratch.shared.evals import Task, load_tasks
+
+from evaluation.client import Invocation, invoke, new_session_id
+from evaluation.grading import AgentReport, Run, report
+from evaluation.spans import CloudWatchSpans, wait_for_trajectories
+
+REGION = "eu-central-1"
+STACK = "agent-evals-dev"
+AGENT_OUTPUTS = {"strands": "AgentRuntimeArn", "scratch": "ScratchRuntimeArn"}
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def stack_outputs(cloudformation, stack: str) -> dict[str, str]:
+    outputs = cloudformation.describe_stacks(StackName=stack)["Stacks"][0]["Outputs"]
+    return {o["OutputKey"]: o["OutputValue"] for o in outputs}
+
+
+def run_all(
+    tasks: list[Task], arns: dict[str, str], token: str, k: int, *, call=invoke, log=print
+) -> list[tuple[str, str, Invocation]]:
+    invocations = []
+    total = k * len(tasks) * len(arns)
+    for run_number in range(1, k + 1):
+        for task in tasks:
+            for agent, arn in arns.items():
+                invocation = call(arn, token, task.input, new_session_id())
+                invocations.append((agent, task.id, invocation))
+                log(
+                    f"[{len(invocations)}/{total}] run {run_number} {agent:8} {task.id:22} "
+                    f"{invocation.status} {invocation.seconds:5.1f}s"
+                )
+    return invocations
+
+
+def render(reports: list[AgentReport], k: int, price_in: float | None, price_out: float | None):
+    lines = [f"# Eval: {k} runs per task per agent", ""]
+    lines += ["| | " + " | ".join(r.agent for r in reports) + " |"]
+    lines += ["|---|" + "---|" * len(reports)]
+
+    def row(label, values):
+        lines.append(f"| {label} | " + " | ".join(values) + " |")
+
+    row("Runs passed", [f"{sum(g.passed for g in r.grades)}/{r.runs}" for r in reports])
+    row("Success rate", [f"{r.success_rate:.0%}" for r in reports])
+    row(
+        f"Reliable tasks (pass^{k} = 1)",
+        [f"{r.reliable_tasks}/{len(r.summaries)}" for r in reports],
+    )
+    row("Avg tokens per run", [f"{_avg(r, 'tokens'):,.0f}" for r in reports])
+    row("Avg seconds per run", [f"{_avg(r, 'seconds'):.1f}" for r in reports])
+    if price_in is not None and price_out is not None:
+        row(
+            "Cost, all runs (USD)",
+            [
+                f"{(r.total_input_tokens * price_in + r.total_output_tokens * price_out) / 1e6:.4f}"
+                for r in reports
+            ],
+        )
+    lines += ["", "## Per task (passes / runs)", ""]
+    lines += ["| Task | " + " | ".join(r.agent for r in reports) + " |"]
+    lines += ["|---|" + "---|" * len(reports)]
+    for index, summary in enumerate(reports[0].summaries):
+        cells = [f"{r.summaries[index].passes}/{r.summaries[index].runs}" for r in reports]
+        lines.append(f"| {summary.task_id} | " + " | ".join(cells) + " |")
+    lines += ["", "## Failed runs", ""]
+    for r in reports:
+        for g in r.grades:
+            if not g.passed:
+                problems = "; ".join(g.outcome_problems + g.trajectory_problems)
+                lines.append(f"- {r.agent} `{g.task_id}` session `{g.trace}`: {problems}")
+    return "\n".join(lines) + "\n"
+
+
+def _avg(r: AgentReport, what: str) -> float:
+    values = [g.input_tokens + g.output_tokens if what == "tokens" else g.seconds for g in r.grades]
+    return sum(values) / len(values) if values else 0.0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--k", type=int, default=5)
+    parser.add_argument("--agents", default="strands,scratch")
+    parser.add_argument("--tasks", type=Path, default=REPO_ROOT / "evals" / "tasks.json")
+    parser.add_argument("--tasks-only", default="", help="comma-separated task ids")
+    parser.add_argument("--price-in", type=float, help="USD per 1M input tokens")
+    parser.add_argument("--price-out", type=float, help="USD per 1M output tokens")
+    args = parser.parse_args(argv)
+
+    token = os.environ.get("TOKEN", "").strip()
+    if not token:
+        print("Set $TOKEN to a test user's access token first (README).", file=sys.stderr)
+        return 2
+    tasks = load_tasks(args.tasks)
+    if args.tasks_only:
+        wanted = set(args.tasks_only.split(","))
+        tasks = [t for t in tasks if t.id in wanted]
+    outputs = stack_outputs(boto3.client("cloudformation", region_name=REGION), STACK)
+    arns = {name: outputs[AGENT_OUTPUTS[name]] for name in args.agents.split(",")}
+
+    start_ms = int(time.time() * 1000) - 60_000  # a minute of slack for clock skew
+    invocations = run_all(tasks, arns, token, args.k)
+
+    # Only answered runs must have spans; a refused request (e.g. 503) may never reach the loop.
+    answered = [i.session_id for _, _, i in invocations if i.status == 200]
+    print(f"waiting for the spans of {len(answered)} runs (1-2 minutes)...")
+    spans = CloudWatchSpans(boto3.client("logs", region_name=REGION))
+    trajectories = wait_for_trajectories(spans, answered, start_ms)
+
+    runs = [Run(a, t, i, trajectories.get(i.session_id)) for a, t, i in invocations]
+    reports = [report(agent, tasks, runs) for agent in arns]
+    summary = render(reports, args.k, args.price_in, args.price_out)
+
+    out = REPO_ROOT / "evals" / "results" / datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+    out.mkdir(parents=True)
+    (out / "summary.md").write_text(summary, encoding="utf-8")
+    with (out / "runs.jsonl").open("w", encoding="utf-8") as file:
+        for run in runs:
+            file.write(json.dumps(asdict(run), default=str) + "\n")
+    print(summary)
+    print(f"written to {out.relative_to(REPO_ROOT)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
