@@ -95,7 +95,7 @@ def render(reports: list[AgentReport], k: int, price_in: float | None, price_out
             if not g.passed:
                 problems = "; ".join(g.outcome_problems + g.trajectory_problems)
                 lines.append(f"- {r.agent} `{g.task_id}` session `{g.trace}`: {problems}")
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines).rstrip() + "\n"  # one newline at the end (pre-commit checks it)
 
 
 def _avg(r: AgentReport, what: str) -> float:
