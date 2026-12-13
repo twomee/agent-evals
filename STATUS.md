@@ -1,6 +1,6 @@
 # STATUS
 
-_Updated 2026-12-11._
+_Updated 2026-12-13._
 
 ## Where it stands
 
@@ -47,7 +47,7 @@ Flow diagram: `docs/design/phase1-gateway-steps.png`.
 | 1. Bedrock adapter (`src/scratch_agent/bedrock_llm.py`), run locally | done, run on real Bedrock (Nova 2 Lite) |
 | 2. The loop as a second agent on the Runtime | done: deployed from `template.yaml` (`ScratchRuntime`), 200 answered, 2 turns |
 | 3. Session memory in DynamoDB | done: `SessionsTable` in `template.yaml`, deployed, tested over 3 turns |
-| 4. Traces to CloudWatch | |
+| 4. Traces to CloudWatch (OpenTelemetry) | in progress: Strands agent traced; the hand-built agent's `OtelTracer` next |
 | 5. The eval against both deployed agents | |
 
 ### Step 1 results (2026-12-10, "What is 17% of 230?")
@@ -93,8 +93,21 @@ Flow diagram: `docs/design/phase1-gateway-steps.png`.
 - **Console drift:** the deploy replaced the console policy of the same name and the console
   env vars; the new table started empty (no data copied).
 
+### Step 4 results so far (2026-12-13, Strands agent, console first, then the template)
+
+- Without ADOT, AgentCore sends **metrics** only (`AWS/Bedrock-AgentCore`: Invocations, Latency,
+  Errors...), no spans. With it: one trace, 14 spans, no code change.
+- **Each model call has two spans**: Strands' own `chat` and botocore's auto-instrumented one.
+  Summing tokens over all spans counts them twice.
+- **The trace stops at the Gateway**: no span for the get_order Lambda (no context propagation).
+- **~1.25 s of MCP setup per request**, 865 ms of it a failed `server/discover` (protocol version
+  refused, then `initialize`): the measured cost of decision 9.
+- **ADOT logged the whole conversation** (question, order data, answer) until content capture was
+  turned off; Strands' span events needed a second switch (decision 27).
+
 ## Next
 
-- Step 4: traces to CloudWatch.
+- Step 4: `OtelTracer` for the hand-built loop (spans from the loop's events, HMAC of order id
+  and `sub`), then compare its trace with Strands'.
 - The eval (step 5) reads runtime ARNs from the stack outputs, never hardcoded: a replaced
   Runtime gets a new ARN (seen 2026-12-10, console -> template).
