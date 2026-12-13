@@ -123,8 +123,6 @@ One request each is not a measurement; step 5 runs k times. Both lose ~1.2 s to 
 
 ## Next
 
-- After step 4: rename `src/agent/` to `src/strands_agent/` (the folder name doesn't say it's
-  the Strands agent). Folder only: the Runtime name `support` stays, a new name = new ARN.
 - Step 5: the eval of both deployed agents (pass^k, cost, latency), reading traces for the
   failure analysis.
 - The eval (step 5) reads runtime ARNs from the stack outputs, never hardcoded: a replaced

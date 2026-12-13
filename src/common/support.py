@@ -1,8 +1,8 @@
 """What both support agents share: the prompt, the request checks, and reading the caller's token.
 
-The Strands agent (src/agent) and the hand-built loop (src/scratch_agent) must differ only in how
-they run the loop. Same prompt, same input rules, same auth handling: otherwise the eval compares
-two prompts, not two loops.
+The Strands agent (src/strands_agent) and the hand-built loop (src/scratch_agent) must differ
+only in how they run the loop. Same prompt, same input rules, same auth handling: otherwise the
+eval compares two prompts, not two loops.
 """
 
 from collections.abc import Mapping

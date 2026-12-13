@@ -99,7 +99,7 @@ def test_missing_uv_fails_loudly(monkeypatch, tmp_path):
 def test_scratch_zip_has_its_own_code_and_not_the_strands_agent():
     package = package_agent.PACKAGES["scratch"]
     assert "scratch_runtime_main.py" in package.code
-    assert "agent" not in package.code and "tools" not in package.code
+    assert "strands_agent" not in package.code and "tools" not in package.code
     assert package.group == "scratch"
 
 
