@@ -107,6 +107,8 @@ Flow diagram: `docs/design/phase1-gateway-steps.png`.
 
 ## Next
 
+- After step 4: rename `src/agent/` to `src/strands_agent/` (the folder name doesn't say it's
+  the Strands agent). Folder only: the Runtime name `support` stays, a new name = new ARN.
 - Step 4: `OtelTracer` for the hand-built loop (spans from the loop's events, HMAC of order id
   and `sub`), then compare its trace with Strands'.
 - The eval (step 5) reads runtime ARNs from the stack outputs, never hardcoded: a replaced
