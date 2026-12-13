@@ -421,6 +421,9 @@ Resources:
         # answer then lands in the logs. Traces are metadata only, so it is off, and a test
         # fails if any Runtime started by opentelemetry-instrument leaves it on.
         OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT: "false"
+        # Strands adds the same content to its own spans (as span events) unless redaction is
+        # on. An empty unredacted list = redact every message attribute to "[REDACTED]".
+        OTEL_SEMCONV_STABILITY_OPT_IN: gen_ai_unredacted_attributes=
 
   # ------------------------------------------------------------ the hand-built agent (Phase 3)
   # The same agent job as AgentRuntime, but the loop is agent-from-scratch's, not Strands'.

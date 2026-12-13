@@ -482,6 +482,8 @@ def test_traced_runtimes_never_log_prompts_tool_results_or_answers(template, run
         pytest.skip("not traced")
     env = template["Resources"][runtime_name]["Properties"]["EnvironmentVariables"]
     assert env.get("OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT") == "false"
+    # Strands' own span events: an empty unredacted list redacts them all.
+    assert env.get("OTEL_SEMCONV_STABILITY_OPT_IN") == "gen_ai_unredacted_attributes="
 
 
 @pytest.mark.parametrize("runtime_name", RUNTIMES)
