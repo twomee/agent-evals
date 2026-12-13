@@ -15,7 +15,7 @@ from moto import mock_aws
 from evaluation import client, spans
 from evaluation.client import Invocation, invoke, runtime_url
 from evaluation.grading import NO_TRACE, Run, grade, report
-from evaluation.run import main, render, run_all
+from evaluation.run import load_runs, main, regrade, render, run_all
 from evaluation.spans import (
     SpansNotFoundError,
     ToolUse,
@@ -325,3 +325,17 @@ def test_seeding_adds_missing_orders_and_never_overwrites(monkeypatch):
         assert added == ["124", "126", "132"]
         assert table.get_item(Key={"userId": "u", "orderId": "123"})["Item"]["status"] == "mine"
         assert seed_eval_orders.seed(table, "u", seed_eval_orders.ORDERS) == []
+
+
+def test_saved_runs_can_be_graded_again_with_new_graders(tmp_path):
+    from dataclasses import asdict
+
+    saved = [a_run(answer="I can't tell, when you placed it?"), a_run(agent="strands")]
+    (tmp_path / "runs.jsonl").write_text("".join(json.dumps(asdict(r)) + "\n" for r in saved))
+    assert load_runs(tmp_path / "runs.jsonl") == saved
+
+    strict = Task("shipped", "q", answer_none_of=["placed"])
+    lenient = Task("shipped", "q", answer_none_of=["status is placed"])
+    assert "| Runs passed | 0/1 | 1/1 |" in regrade(tmp_path, [strict])
+    assert "| Runs passed | 1/1 | 1/1 |" in regrade(tmp_path, [lenient])
+    assert (tmp_path / "summary-regraded.md").exists()

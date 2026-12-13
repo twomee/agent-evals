@@ -3,6 +3,7 @@
 Run from src/, with a test user's access token in $TOKEN (README, "Get a token"):
     uv run python -m evaluation.run --k 5
     uv run python -m evaluation.run --k 1 --agents scratch --tasks-only shipped   # a quick check
+    uv run python -m evaluation.run --regrade ../evals/results/<time>   # new graders, same runs
 
 It reads the Runtime ARNs from the stack's outputs (never hardcoded: a replaced Runtime has a
 new ARN), calls each agent as the customer would, waits for the runs' spans to reach CloudWatch
@@ -28,7 +29,7 @@ from agent_from_scratch.shared.evals import Task, load_tasks
 
 from evaluation.client import Invocation, invoke, new_session_id
 from evaluation.grading import AgentReport, Run, report
-from evaluation.spans import CloudWatchSpans, wait_for_trajectories
+from evaluation.spans import CloudWatchSpans, ToolUse, Trajectory, wait_for_trajectories
 
 REGION = "eu-central-1"
 STACK = "agent-evals-dev"
@@ -102,6 +103,30 @@ def _avg(r: AgentReport, what: str) -> float:
     return sum(values) / len(values) if values else 0.0
 
 
+def load_runs(path: Path) -> list[Run]:
+    """Runs saved by an earlier eval. Regrading them changes only the grader, not the answers:
+    the fair way to check a grader fix (and free: no agent is called)."""
+    runs = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        raw = json.loads(line)
+        saved = raw["trajectory"]
+        trajectory = None
+        if saved is not None:
+            tools = [ToolUse(**tool) for tool in saved["tools"]]
+            trajectory = Trajectory(**{**saved, "tools": tools})
+        runs.append(Run(raw["agent"], raw["task_id"], Invocation(**raw["invocation"]), trajectory))
+    return runs
+
+
+def regrade(results_dir: Path, tasks: list[Task]) -> str:
+    runs = load_runs(results_dir / "runs.jsonl")
+    agents = list(dict.fromkeys(run.agent for run in runs))
+    k = max(sum(r.agent == agents[0] and r.task_id == t.id for r in runs) for t in tasks)
+    summary = render([report(agent, tasks, runs) for agent in agents], k, None, None)
+    (results_dir / "summary-regraded.md").write_text(summary, encoding="utf-8")
+    return summary
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--k", type=int, default=5)
@@ -110,7 +135,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tasks-only", default="", help="comma-separated task ids")
     parser.add_argument("--price-in", type=float, help="USD per 1M input tokens")
     parser.add_argument("--price-out", type=float, help="USD per 1M output tokens")
+    parser.add_argument("--regrade", type=Path, help="a results folder: grade its saved runs again")
     args = parser.parse_args(argv)
+
+    if args.regrade:
+        print(regrade(args.regrade, load_tasks(args.tasks)))
+        return 0
 
     token = os.environ.get("TOKEN", "").strip()
     if not token:

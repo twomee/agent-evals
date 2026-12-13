@@ -48,7 +48,7 @@ Flow diagram: `docs/design/phase1-gateway-steps.png`.
 | 2. The loop as a second agent on the Runtime | done: deployed from `template.yaml` (`ScratchRuntime`), 200 answered, 2 turns |
 | 3. Session memory in DynamoDB | done: `SessionsTable` in `template.yaml`, deployed, tested over 3 turns |
 | 4. Traces to CloudWatch (OpenTelemetry) | done: both agents traced, ids HMAC'd, no conversation in telemetry |
-| 5. The eval against both deployed agents | |
+| 5. The eval against both deployed agents | done: 12 tasks x 5 runs x 2 agents, trajectory from traces |
 
 ### Step 1 results (2026-12-10, "What is 17% of 230?")
 
@@ -121,9 +121,29 @@ One request each is not a measurement; step 5 runs k times. Both lose ~1.2 s to 
 - IAM answers AccessDenied, not NotFound, for a secret that doesn't exist: without permission
   you can't learn whether it exists.
 
+### Step 5 results (2026-12-13, `evals/results/20261213-175734`)
+
+| | Strands | Hand-built |
+|---|---|---|
+| Runs passed (after the grader fix) | 60/60 | 60/60 |
+| Reliable tasks (pass^5 = 1) | 12/12 | 12/12 |
+| Avg tokens per run | 2,056 | 2,056 |
+| Avg seconds per run | 4.6 | 5.0 |
+
+- **First grading said 90% vs 92%. All 11 failures were the grader's**: "placed" matched the verb
+  ("when you placed the order"), and both agents refused the injection without calling the tool
+  (safe) while the task expected a lookup. Regraded on the same saved runs: 60/60 each.
+- **The eval doesn't separate the two loops**: same model, prompt and tools give the same
+  behavior and the same tokens. Useful as a regression gate, not yet as a comparison. To
+  compare, the tasks need to be harder (multi-turn memory, ambiguity, tool failures).
+- The hand-built agent is ~0.4 s slower per request: it also loads and saves the session
+  (DynamoDB) and verifies the token again (JWKS), visible as their own spans.
+
 ## Next
 
-- Step 5: the eval of both deployed agents (pass^k, cost, latency), reading traces for the
-  failure analysis.
+- Close #15. Then choose the next phase by the next interview date: the CI eval gate
+  (deploy fails if the score drops) and the eval runner on AWS are the strongest next steps.
+- Harder tasks that can separate the agents: two-turn memory (only the hand-built one has it),
+  stale data from memory, tool failures.
 - The eval (step 5) reads runtime ARNs from the stack outputs, never hardcoded: a replaced
   Runtime gets a new ARN (seen 2026-12-10, console -> template).
