@@ -136,6 +136,9 @@ def _as_list(value):
 
 AGENT_ROLES = ["AgentRuntimeRole", "ScratchRuntimeRole"]
 RUNTIMES = {"AgentRuntime": "runtime_main.py", "ScratchRuntime": "scratch_runtime_main.py"}
+# Which zip (scripts/package_agent.py PACKAGES) each Runtime runs.
+RUNTIME_PACKAGES = {"AgentRuntime": "support", "ScratchRuntime": "scratch"}
+OTEL_WRAPPER = "opentelemetry-instrument"
 
 
 @pytest.mark.parametrize("role_name", AGENT_ROLES)
@@ -199,7 +202,9 @@ def test_runtime_runs_our_entry_point_with_the_model_from_parameters(
 ):
     props = template["Resources"][runtime_name]["Properties"]
     code = props["AgentRuntimeArtifact"]["CodeConfiguration"]
-    assert code["EntryPoint"] == [entry_point]
+    # Our file runs last; the only thing AgentCore allows in front of it is the OTel wrapper.
+    assert code["EntryPoint"][-1] == entry_point
+    assert code["EntryPoint"][:-1] in ([], [OTEL_WRAPPER])
     assert code["Runtime"] == "PYTHON_3_12"
     # Both agents get the same model and tools, so the comparison is about the loop only.
     # (The hand-built one has more: its sessions settings, tested below.)
@@ -452,3 +457,41 @@ def test_scratch_agent_verifies_tokens_against_what_its_runtime_trusts(template)
     assert env["COGNITO_ISSUER"] == template["Outputs"]["Issuer"]["Value"]
     assert [env["APP_CLIENT_ID"]] == trusted["AllowedClients"]
     assert env["SESSIONS_TABLE"] == {"Ref": "SessionsTable"}
+
+
+def _traced_runtimes(template):
+    return [
+        name
+        for name in RUNTIMES
+        if template["Resources"][name]["Properties"]["AgentRuntimeArtifact"]["CodeConfiguration"][
+            "EntryPoint"
+        ][0]
+        == OTEL_WRAPPER
+    ]
+
+
+def test_the_strands_agent_is_traced(template):
+    assert "AgentRuntime" in _traced_runtimes(template)
+
+
+@pytest.mark.parametrize("runtime_name", RUNTIMES)
+def test_traced_runtimes_never_log_prompts_tool_results_or_answers(template, runtime_name):
+    # ADOT defaults content capture to "true" on AgentCore (setdefault, so ours wins). On, it
+    # writes the user's question, the order data and the answer to the logs (seen 2026-12-13).
+    if runtime_name not in _traced_runtimes(template):
+        pytest.skip("not traced")
+    env = template["Resources"][runtime_name]["Properties"]["EnvironmentVariables"]
+    assert env.get("OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT") == "false"
+
+
+@pytest.mark.parametrize("runtime_name", RUNTIMES)
+def test_traced_runtimes_ship_the_wrapper_they_start_with(template, runtime_name):
+    # Without ADOT in the zip, opentelemetry-instrument doesn't exist and the Runtime never starts.
+    import package_agent
+
+    if runtime_name not in _traced_runtimes(template):
+        pytest.skip("not traced")
+    group = package_agent.PACKAGES[RUNTIME_PACKAGES[runtime_name]].group
+    pyproject = (Path(__file__).resolve().parent.parent / "pyproject.toml").read_text()
+    deps = pyproject.split(f"\n{group} = [")[1].split("]")[0]
+    assert '"aws-opentelemetry-distro' in deps

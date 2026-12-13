@@ -392,7 +392,10 @@ Resources:
               Bucket: !Ref AgentCodeBucket
               Prefix: !Ref AgentCodeKey
           Runtime: PYTHON_3_12 # matches PYTHON_VERSION in scripts/package_agent.py
-          EntryPoint: [runtime_main.py]
+          # Step 4: opentelemetry-instrument (from aws-opentelemetry-distro, ADOT, in the zip)
+          # starts the OpenTelemetry SDK, then runs our file. Spans go to CloudWatch
+          # (Transaction Search must be on in the account). AgentCore allows only this wrapper.
+          EntryPoint: [opentelemetry-instrument, runtime_main.py]
       NetworkConfiguration:
         NetworkMode: PUBLIC
       ProtocolConfiguration: HTTP
@@ -414,6 +417,10 @@ Resources:
         MODEL_REGION: !Ref ModelRegion
         MODEL_ID: !Ref ModelInferenceProfile
         GATEWAY_URL: !GetAtt Gateway.GatewayUrl
+        # ADOT turns this on by default on AgentCore: every prompt, tool result (order data) and
+        # answer then lands in the logs. Traces are metadata only, so it is off, and a test
+        # fails if any Runtime started by opentelemetry-instrument leaves it on.
+        OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT: "false"
 
   # ------------------------------------------------------------ the hand-built agent (Phase 3)
   # The same agent job as AgentRuntime, but the loop is agent-from-scratch's, not Strands'.
