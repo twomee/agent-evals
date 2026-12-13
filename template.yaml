@@ -383,7 +383,7 @@ Resources:
     Properties:
       # Runtime names allow letters, digits and "_" only, so the stack's "-" become "_".
       AgentRuntimeName: !Join ["_", [!Join ["_", !Split ["-", !Ref AWS::StackName]], support]]
-      Description: The support agent (src/agent), deployed as a code zip.
+      Description: The support agent (src/strands_agent), deployed as a code zip.
       RoleArn: !GetAtt AgentRuntimeRole.Arn
       AgentRuntimeArtifact:
         CodeConfiguration:

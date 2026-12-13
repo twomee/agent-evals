@@ -11,8 +11,6 @@ from strands import Agent
 from strands.models.bedrock import BedrockModel
 from strands.tools.mcp import MCPClient
 
-from agent.settings import AgentSettings
-
 # Shared with the hand-built agent, so both get the same prompt and the same input checks.
 from common.support import (  # noqa: F401 - re-exported for callers and tests
     MAX_PROMPT_CHARS,
@@ -20,6 +18,7 @@ from common.support import (  # noqa: F401 - re-exported for callers and tests
     InvalidRequestError,
     extract_prompt,
 )
+from strands_agent.settings import AgentSettings
 
 
 def gateway_tools(gateway_url: str, authorization: str) -> MCPClient:

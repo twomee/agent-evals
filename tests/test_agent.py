@@ -5,8 +5,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.settings import AgentSettings
-from agent.support_agent import (
+from common.config import MissingSettingError
+from strands_agent.settings import AgentSettings
+from strands_agent.support_agent import (
     MAX_PROMPT_CHARS,
     SYSTEM_PROMPT,
     InvalidRequestError,
@@ -15,7 +16,6 @@ from agent.support_agent import (
     extract_prompt,
     gateway_tools,
 )
-from common.config import MissingSettingError
 
 GATEWAY = "https://example-gateway.test/mcp"
 SETTINGS = AgentSettings(
@@ -111,7 +111,7 @@ class TestSystemPrompt:
 
 class TestGatewayTools:
     def test_calls_the_gateway_with_the_customers_own_token(self, monkeypatch):
-        import agent.support_agent as support_agent
+        import strands_agent.support_agent as support_agent
 
         calls = []
         monkeypatch.setattr(support_agent, "MCPClient", lambda **kwargs: calls.append(kwargs))
@@ -139,8 +139,8 @@ class TestBuildAgent:
 def main(monkeypatch):
     for name, value in ENV.items():
         monkeypatch.setenv(name, value)
-    sys.modules.pop("agent.main", None)
-    return importlib.import_module("agent.main")
+    sys.modules.pop("strands_agent.main", None)
+    return importlib.import_module("strands_agent.main")
 
 
 def context(headers):
@@ -151,10 +151,10 @@ class TestEntryPoint:
     def test_start_up_fails_without_settings(self, monkeypatch):
         for name in ENV:
             monkeypatch.delenv(name, raising=False)
-        sys.modules.pop("agent.main", None)
+        sys.modules.pop("strands_agent.main", None)
 
         with pytest.raises(MissingSettingError):
-            importlib.import_module("agent.main")
+            importlib.import_module("strands_agent.main")
 
     def test_each_request_gets_an_agent_with_its_own_customers_token(self, main, monkeypatch):
         built = []

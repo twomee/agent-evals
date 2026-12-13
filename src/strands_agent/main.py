@@ -1,7 +1,8 @@
 """AgentCore Runtime entry point: wires the support agent to the Runtime's HTTP contract.
 
 The Runtime calls POST /invocations with the JSON payload and GET /ping for health.
-Run locally from src/:  MODEL_REGION=... MODEL_ID=... GATEWAY_URL=... uv run python -m agent.main
+Run locally from src/:
+    MODEL_REGION=... MODEL_ID=... GATEWAY_URL=... uv run python -m strands_agent.main
 (add LOCAL_PORT=8081 if something else already uses 8080)
 """
 
@@ -11,9 +12,9 @@ from typing import Any
 
 from bedrock_agentcore.runtime import BedrockAgentCoreApp, RequestContext
 
-from agent.settings import AgentSettings
-from agent.support_agent import answer, build_agent, gateway_tools
 from common.support import authorization_header
+from strands_agent.settings import AgentSettings
+from strands_agent.support_agent import answer, build_agent, gateway_tools
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
@@ -49,7 +50,7 @@ def _authorization(context: RequestContext | None) -> str | None:
 
 
 def serve() -> None:
-    """Start the HTTP server. Used by `python -m agent.main` locally and by runtime_main.py."""
+    """Start the HTTP server. Used by `python -m strands_agent.main` and by runtime_main.py."""
     # The Runtime contract is port 8080. LOCAL_PORT only helps when 8080 is busy on a laptop.
     app.run(port=int(os.environ.get("LOCAL_PORT", "8080")))
 

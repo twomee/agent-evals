@@ -28,7 +28,7 @@ PYTHON_VERSION = "3.12"
 PLATFORM = "aarch64-manylinux2014"
 
 # Our code that goes in the zip. tools/ is the get_order Lambda: it does not belong here.
-CODE = ["runtime_main.py", "agent", "common"]
+CODE = ["runtime_main.py", "strands_agent", "common"]
 SCRATCH_CODE = ["scratch_runtime_main.py", "scratch_agent", "common"]
 
 
