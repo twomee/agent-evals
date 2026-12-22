@@ -1,0 +1,40 @@
+# Can GitHub Actions get into AWS, and only from main? Started by hand; reads, changes nothing.
+#
+# No access key is stored. GitHub signs a short-lived token for this job, and AWS swaps it for
+# temporary credentials only if the role's trust policy accepts the token's "sub".
+# Run it from main (works) and from another branch (must be refused).
+name: AWS access check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write # lets the job ask GitHub for its OIDC token; gives no access to the repo
+
+jobs:
+  eval-role:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Show who GitHub says we are
+        run: |
+          curl -sSf -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" |
+            jq -r '.value | split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | @base64d | fromjson
+                   | "sub: \(.sub)", "aud: \(.aud)"' # the claims only: the token is a credential
+      # Pinned to a commit, not a tag: this action holds our AWS credentials and a tag can move.
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_EVAL_ROLE_ARN }}
+          aws-region: eu-central-1
+          mask-aws-account-id: true # the repo is public, so are its logs
+      - name: Allowed - read the stack the eval needs
+        run: |
+          aws cloudformation describe-stacks --stack-name agent-evals-dev \
+            --query 'Stacks[0].StackStatus' --output text
+      - name: Denied - read the orders, which the eval never needs
+        run: |
+          if out=$(aws dynamodb list-tables 2>&1); then
+            echo "the role can list tables: it has more access than it should"; exit 1
+          fi
+          grep -q AccessDenied <<<"$out" && echo "refused, as it should be"
