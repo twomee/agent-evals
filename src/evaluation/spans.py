@@ -38,7 +38,13 @@ class Trajectory:
 
 
 class SpansNotFoundError(RuntimeError):
-    """Some runs' spans never arrived. Grading them without a trajectory would pass by default."""
+    """Some runs' spans never arrived. Grading them without a trajectory would pass by default.
+
+    found holds the runs that did arrive, so one lost trace doesn't throw away a paid eval."""
+
+    def __init__(self, message: str, found: dict[str, "Trajectory"]):
+        super().__init__(message)
+        self.found = found
 
 
 def trajectory(spans: list[dict]) -> Trajectory | None:
@@ -122,6 +128,7 @@ def wait_for_trajectories(
         if clock() >= deadline:
             raise SpansNotFoundError(
                 f"{len(missing)} of {len(session_ids)} runs have no invoke_agent span after "
-                f"{timeout_seconds:.0f} s"
+                f"{timeout_seconds:.0f} s",
+                found,
             )
         sleep(poll_seconds)

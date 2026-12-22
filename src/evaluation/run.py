@@ -4,6 +4,7 @@ Run from src/, with a test user's access token in $TOKEN (README, "Get a token")
     uv run python -m evaluation.run --k 5
     uv run python -m evaluation.run --k 1 --agents scratch --tasks-only shipped   # a quick check
     uv run python -m evaluation.run --regrade ../evals/results/<time>   # new graders, same runs
+    uv run python -m evaluation.run --k 5 --gate   # and decide: exit 0 PASS, 3 FAIL, 4 INCONCLUSIVE
 
 It reads the Runtime ARNs from the stack's outputs (never hardcoded: a replaced Runtime has a
 new ARN), calls each agent as the customer would, waits for the runs' spans to reach CloudWatch
@@ -20,6 +21,7 @@ import json
 import os
 import sys
 import time
+from collections import Counter
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,8 +30,15 @@ import boto3
 from agent_from_scratch.shared.evals import Task, load_tasks
 
 from evaluation.client import Invocation, invoke, new_session_id
+from evaluation.gate import EXIT_CODES, judge, load_policy, overall, render_gate
 from evaluation.grading import AgentReport, Run, report
-from evaluation.spans import CloudWatchSpans, ToolUse, Trajectory, wait_for_trajectories
+from evaluation.spans import (
+    CloudWatchSpans,
+    SpansNotFoundError,
+    ToolUse,
+    Trajectory,
+    wait_for_trajectories,
+)
 
 REGION = "eu-central-1"
 STACK = "agent-evals-dev"
@@ -118,11 +127,19 @@ def load_runs(path: Path) -> list[Run]:
     return runs
 
 
+def agents_in(runs: list[Run]) -> list[str]:
+    return list(dict.fromkeys(run.agent for run in runs))
+
+
+def runs_per_task(runs: list[Run]) -> int:
+    """k of a saved eval: the most runs any agent has of any task (a lost run doesn't lower it)."""
+    return max(Counter((run.agent, run.task_id) for run in runs).values(), default=0)
+
+
 def regrade(results_dir: Path, tasks: list[Task]) -> str:
     runs = load_runs(results_dir / "runs.jsonl")
-    agents = list(dict.fromkeys(run.agent for run in runs))
-    k = max(sum(r.agent == agents[0] and r.task_id == t.id for r in runs) for t in tasks)
-    summary = render([report(agent, tasks, runs) for agent in agents], k, None, None)
+    reports = [report(agent, tasks, runs) for agent in agents_in(runs)]
+    summary = render(reports, runs_per_task(runs), None, None)
     (results_dir / "summary-regraded.md").write_text(summary, encoding="utf-8")
     return summary
 
@@ -136,17 +153,30 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--price-in", type=float, help="USD per 1M input tokens")
     parser.add_argument("--price-out", type=float, help="USD per 1M output tokens")
     parser.add_argument("--regrade", type=Path, help="a results folder: grade its saved runs again")
+    parser.add_argument("--gate", action="store_true", help="exit 0 PASS, 3 FAIL, 4 INCONCLUSIVE")
+    parser.add_argument("--policy", type=Path, default=REPO_ROOT / "evals" / "gate.json")
     args = parser.parse_args(argv)
+    if args.gate and args.tasks_only:
+        parser.error("--gate needs every task: --tasks-only could skip the critical ones")
+
+    # Read before any agent is called: a typo in gate.json should not cost a whole eval.
+    all_tasks = load_tasks(args.tasks)
+    policy = load_policy(args.policy, all_tasks) if args.gate else None
 
     if args.regrade:
-        print(regrade(args.regrade, load_tasks(args.tasks)))
-        return 0
+        print(regrade(args.regrade, all_tasks))
+        if policy is None:
+            return 0
+        saved = load_runs(args.regrade / "runs.jsonl")
+        verdicts = judge(agents_in(saved), all_tasks, saved, runs_per_task(saved), policy)
+        print(render_gate(verdicts))
+        return EXIT_CODES[overall(verdicts)]
 
     token = os.environ.get("TOKEN", "").strip()
     if not token:
         print("Set $TOKEN to a test user's access token first (README).", file=sys.stderr)
         return 2
-    tasks = load_tasks(args.tasks)
+    tasks = all_tasks
     if args.tasks_only:
         wanted = set(args.tasks_only.split(","))
         tasks = [t for t in tasks if t.id in wanted]
@@ -160,11 +190,19 @@ def main(argv: list[str] | None = None) -> int:
     answered = [i.session_id for _, _, i in invocations if i.status == 200]
     print(f"waiting for the spans of {len(answered)} runs (1-2 minutes)...")
     spans = CloudWatchSpans(boto3.client("logs", region_name=REGION))
-    trajectories = wait_for_trajectories(spans, answered, start_ms)
+    try:
+        trajectories = wait_for_trajectories(spans, answered, start_ms)
+    except SpansNotFoundError as error:
+        # Keep the runs that arrived. The others are graded as failed, and unclear to the gate.
+        print(f"warning: {error}", file=sys.stderr)
+        trajectories = error.found
 
     runs = [Run(a, t, i, trajectories.get(i.session_id)) for a, t, i in invocations]
     reports = [report(agent, tasks, runs) for agent in arns]
     summary = render(reports, args.k, args.price_in, args.price_out)
+    verdicts = judge(list(arns), tasks, runs, args.k, policy) if policy else []
+    if verdicts:
+        summary = render_gate(verdicts) + "\n" + summary
 
     out = REPO_ROOT / "evals" / "results" / datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
     out.mkdir(parents=True)
@@ -174,7 +212,7 @@ def main(argv: list[str] | None = None) -> int:
             file.write(json.dumps(asdict(run), default=str) + "\n")
     print(summary)
     print(f"written to {out.relative_to(REPO_ROOT)}")
-    return 0
+    return EXIT_CODES[overall(verdicts)] if verdicts else 0
 
 
 if __name__ == "__main__":

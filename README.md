@@ -38,7 +38,7 @@ See [ADR 0002](docs/adr/0002-identity-from-jwt-not-model.md).
 |---|---|---|
 | 1. Agent | Cognito, AgentCore Runtime + Gateway, one tool, IAM written by hand | Sign-in done (#1), get_order tool (#3) |
 | 2. Eval runner | Step Functions, Bedrock as judge, SQS for model rate limits | Not started |
-| 3. CI eval gate | GitHub Actions → AWS with OIDC, dev + prod, deploy fails if the score drops | Not started |
+| 3. CI eval gate | GitHub Actions → AWS with OIDC, dev + prod, deploy fails if the score drops | In progress (#26): pass rule done |
 | 4. Cache | VPC + ElastiCache, with its cost measured | Not started |
 
 Ideas carried over from [evalkit](https://github.com/twomee/model-eval): graders, a judge panel,
@@ -114,6 +114,23 @@ ARN=<AgentRuntimeArn output>
 URL="https://bedrock-agentcore.eu-central-1.amazonaws.com/runtimes/$(jq -rn --arg a "$ARN" '$a|@uri')/invocations?qualifier=DEFAULT"
 curl -s -X POST "$URL" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -H "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id: $(uuidgen)" -d '{"prompt":"Where is my order 123?"}'
 ```
+
+### Evaluate the deployed agents
+
+With a test user's token in `$TOKEN`, from `src/`:
+
+```bash
+uv run python -m evaluation.run --k 5 --gate
+```
+
+`--gate` applies the rule in [`evals/gate.json`](evals/gate.json): critical tasks pass every run,
+and all runs of an agent reach 95%. It also works on saved runs: `--regrade <folder> --gate`.
+
+| Result | Exit code | Meaning | What to do |
+|---|---|---|---|
+| PASS | 0 | good enough, whatever the unclear runs would have been | ship |
+| FAIL | 3 | not good enough, even if every unclear run had passed | fix the agent |
+| INCONCLUSIVE | 4 | infrastructure failures decide the result | run it again |
 
 ## Project rules
 
