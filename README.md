@@ -91,6 +91,19 @@ There are two agents, each with its own zip: the Strands agent (`package_agent.p
 pool gives every user a new `sub` (ADR 0002). Delete it by hand when you really mean it:
 Cognito console → User pools → the pool → **Delete**.
 
+### GitHub's access to AWS (once per account, by hand)
+
+GitHub Actions gets short-lived credentials through OIDC; no access key is stored. The provider
+and the roles are their own stack, [`infra/github-access.template.yaml`](infra/github-access.template.yaml),
+which **CI never deploys**: a pipeline that can edit its own trust policy can let anyone in.
+
+```bash
+aws cloudformation deploy --stack-name agent-evals-github-access --template-file infra/github-access.template.yaml --capabilities CAPABILITY_NAMED_IAM --region eu-central-1
+```
+
+Put the `EvalRoleArn` output in the GitHub repository variable `AWS_EVAL_ROLE_ARN`, then start the
+**AWS access check** workflow: it must pass on `main` and be refused on any other branch.
+
 ### Get a token for a test user (dev)
 
 Create the user in the console (User pool → Users → Create user), then in a terminal:

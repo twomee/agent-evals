@@ -68,7 +68,7 @@ known-first-party = ["package_agent"] # scripts/ is on the test path
 "tests/**" = ["S101"] # assert is how pytest works
 
 [tool.pytest.ini_options]
-pythonpath = ["src", "scripts"]
+pythonpath = ["src", "scripts", "tests"] # tests: shared helpers (cfn_yaml.py)
 testpaths = ["tests"]
 addopts = "--strict-markers --import-mode=importlib"
 
