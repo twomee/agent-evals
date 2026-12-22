@@ -1,6 +1,6 @@
 # STATUS
 
-_Updated 2026-12-13._
+_Updated 2026-12-22._
 
 ## Where it stands
 
@@ -141,8 +141,11 @@ One request each is not a measurement; step 5 runs k times. Both lose ~1.2 s to 
 
 ## Next
 
-- Close #15. Then choose the next phase by the next interview date: the CI eval gate
-  (deploy fails if the score drops) and the eval runner on AWS are the strongest next steps.
+- **CI eval gate (#26):** step 1 (pass rule, `src/evaluation/gate.py`) done; the saved eval passes it.
+  Next: GitHub OIDC and two roles (console first), the CI test user, the workflow, then prove it
+  with a deliberately worse prompt.
+- Not seen yet: the agent's 503 as AgentCore returns it. Expected as 424 "Received error (503)",
+  like the 401 on 2026-12-10. If the text differs, the gate says FAIL, not INCONCLUSIVE.
 - Harder tasks that can separate the agents: two-turn memory (only the hand-built one has it),
   stale data from memory, tool failures.
 - The eval (step 5) reads runtime ARNs from the stack outputs, never hardcoded: a replaced
