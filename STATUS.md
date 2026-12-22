@@ -142,8 +142,10 @@ One request each is not a measurement; step 5 runs k times. Both lose ~1.2 s to 
 ## Next
 
 - **CI eval gate (#26):** step 1 (pass rule, `src/evaluation/gate.py`) done; the saved eval passes it.
-  Next: GitHub OIDC and two roles (console first), the CI test user, the workflow, then prove it
-  with a deliberately worse prompt.
+  Step 2: GitHub's OIDC access works from `main` and is refused from another branch (2026-12-22,
+  built in the console; now `infra/github-access.template.yaml`). Next: the deploy role, the CI
+  test user, the workflow, then prove it with a deliberately worse prompt.
+- A merge can also weaken the gate itself (`evals/gate.json`). Only review protects that file.
 - Not seen yet: the agent's 503 as AgentCore returns it. Expected as 424 "Received error (503)",
   like the 401 on 2026-12-10. If the text differs, the gate says FAIL, not INCONCLUSIVE.
 - Harder tasks that can separate the agents: two-turn memory (only the hand-built one has it),

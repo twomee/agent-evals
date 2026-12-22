@@ -1,0 +1,63 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Who GitHub Actions may be in this AWS account. Deployed BY HAND, never by CI: a pipeline that
+  can edit its own trust policy can let anyone in. So it is not part of template.yaml.
+
+Parameters:
+  RepoSubject:
+    Type: String
+    # GitHub's permanent owner and repo ids, not only the names: a renamed or re-registered
+    # name can't match. From: gh api repos/<owner>/<repo>/actions/oidc/customization/sub
+    Default: repo:twomee@30821942/agent-evals@1480731631
+    AllowedPattern: ^repo:[A-Za-z0-9-]+@[0-9]+/[A-Za-z0-9._-]+@[0-9]+$
+    ConstraintDescription: must be repo:<owner>@<owner id>/<repo>@<repo id>, without wildcards
+  AppStackName:
+    Type: String
+    Default: agent-evals-dev
+
+Resources:
+  # "Tokens signed by GitHub are real." Alone it gives nobody access. One per account.
+  GitHubProvider:
+    Type: AWS::IAM::OIDCProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList:
+        - sts.amazonaws.com
+
+  # The eval job: finds the Runtimes, reads their traces. It can't change anything.
+  # Calling the agents needs no IAM permission: they accept a Cognito user's token.
+  EvalRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${AppStackName}-github-eval # fixed: GitHub's AWS_EVAL_ROLE_ARN points at it
+      Description: GitHub Actions on main - run the eval (read only)
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Ref GitHubProvider
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals: # exact match, no wildcards: only main, never a branch or a pull request
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub ${RepoSubject}:ref:refs/heads/main
+      Policies:
+        - PolicyName: eval-read
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: FindTheRuntimes
+                Effect: Allow
+                Action: cloudformation:DescribeStacks
+                Resource: !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${AppStackName}/*
+              - Sid: ReadTheTraces
+                Effect: Allow
+                Action: logs:FilterLogEvents
+                Resource: !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:aws/spans:*
+
+Outputs:
+  EvalRoleArn:
+    Description: Value of the GitHub repository variable AWS_EVAL_ROLE_ARN
+    Value: !GetAtt EvalRole.Arn

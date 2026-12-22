@@ -4,29 +4,14 @@ import re
 from pathlib import Path
 
 import pytest
-import yaml
+from cfn_yaml import load_template
 
 TEMPLATE_PATH = Path(__file__).resolve().parent.parent / "template.yaml"
 
 
-class CloudFormationLoader(yaml.SafeLoader):
-    """SafeLoader that tolerates CloudFormation short-form tags like !Ref and !GetAtt."""
-
-
-def _construct_cfn_tag(loader, tag_suffix, node):
-    if isinstance(node, yaml.ScalarNode):
-        return {tag_suffix: loader.construct_scalar(node)}
-    if isinstance(node, yaml.SequenceNode):
-        return {tag_suffix: loader.construct_sequence(node)}
-    return {tag_suffix: loader.construct_mapping(node)}
-
-
-CloudFormationLoader.add_multi_constructor("!", _construct_cfn_tag)
-
-
 @pytest.fixture(scope="module")
 def template():
-    return yaml.load(TEMPLATE_PATH.read_text(), Loader=CloudFormationLoader)  # noqa: S506 - SafeLoader subclass
+    return load_template(TEMPLATE_PATH)
 
 
 def _of_type(template, resource_type):
