@@ -98,10 +98,11 @@ and the roles are their own stack, [`infra/github-access.template.yaml`](infra/g
 which **CI never deploys**: a pipeline that can edit its own trust policy can let anyone in.
 
 ```bash
-aws cloudformation deploy --stack-name agent-evals-github-access --template-file infra/github-access.template.yaml --capabilities CAPABILITY_NAMED_IAM --region eu-central-1 --parameter-overrides ArtifactBucket="$(aws cloudformation describe-stack-resource --region eu-central-1 --stack-name aws-sam-cli-managed-default --logical-resource-id SamCliSourceBucket --query StackResourceDetail.PhysicalResourceId --output text)"
+aws cloudformation deploy --stack-name agent-evals-github-access --template-file infra/github-access.template.yaml --capabilities CAPABILITY_NAMED_IAM --region eu-central-1 --parameter-overrides ArtifactBucket="$(aws cloudformation describe-stack-resource --region eu-central-1 --stack-name aws-sam-cli-managed-default --logical-resource-id SamCliSourceBucket --query StackResourceDetail.PhysicalResourceId --output text)" UserPoolId="$(aws cloudformation describe-stacks --region eu-central-1 --stack-name agent-evals-dev --query "Stacks[0].Outputs[?OutputKey=='UserPoolId'].OutputValue" --output text)"
 ```
 
-Deploy it **before** the app: the app's roles carry a permissions boundary that this stack creates.
+Deploy it **before** the app: the app's roles carry a permissions boundary that this stack creates. On a new account
+there is no user pool yet: leave out `UserPoolId`, deploy the app, then run the full command.
 
 | Role | Who can take it | What it can do |
 |---|---|---|

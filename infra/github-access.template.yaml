@@ -22,6 +22,13 @@ Parameters:
   ArtifactBucket:
     Type: String
     Description: The S3 bucket that holds the agents' zips and SAM's packages (README has the command)
+  UserPoolId:
+    Type: String
+    # The app creates the pool, and needs this stack first. So on a new account, deploy this,
+    # then the app, then this again with the pool's id. Until then a deploy can't touch any pool.
+    Default: not-created-yet
+    AllowedPattern: ^(not-created-yet|[a-z0-9-]+_[A-Za-z0-9]+)$
+    Description: The app stack's UserPoolId output
 
 Resources:
   # "Tokens signed by GitHub are real." Alone it gives nobody access. One per account.
@@ -230,6 +237,8 @@ Resources:
                 Condition:
                   StringEquals:
                     iam:PermissionsBoundary: !Ref AppBoundary
+              # IAM can't limit WHO a role trusts, so a merge could let an outside account take an
+              # app role (still under the boundary). A test on template.yaml and review stop that.
               - Sid: MaintainTheAppsRoles
                 Effect: Allow
                 Action:
@@ -325,7 +334,6 @@ Resources:
                   - dynamodb:UpdateTable
                   - dynamodb:UpdateTimeToLive
                 Resource: !Sub arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${AppStackName}-*
-              # A pool's ARN holds only its random id, so this can't be narrowed to our pool.
               - Sid: SignInSettings
                 Effect: Allow
                 Action:
@@ -340,7 +348,7 @@ Resources:
                   - cognito-idp:UntagResource
                   - cognito-idp:UpdateUserPool
                   - cognito-idp:UpdateUserPoolClient
-                Resource: !Sub arn:${AWS::Partition}:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/*
+                Resource: !Sub arn:${AWS::Partition}:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/${UserPoolId}
               - Sid: SeeTheTraceKeyNotItsValue
                 Effect: Allow
                 Action: secretsmanager:DescribeSecret

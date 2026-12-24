@@ -201,6 +201,27 @@ def test_every_role_of_the_app_carries_the_boundary(access, app):
     assert app["Globals"]["Function"]["PermissionsBoundary"] == BOUNDARY_NAME
 
 
+def test_the_apps_roles_trust_only_aws_services_in_this_account(app):
+    """IAM can't enforce this on a deploy, so a role open to an outside account must fail here."""
+    for name, role in roles(app).items():
+        for statement in role["AssumeRolePolicyDocument"]["Statement"]:
+            assert set(statement["Principal"]) == {"Service"}, name
+            condition = statement["Condition"]["StringEquals"]
+            assert condition["aws:SourceAccount"] == {"Ref": "AWS::AccountId"}, name
+    for name, resource in app["Resources"].items():
+        if resource["Type"] == "AWS::Serverless::Function":
+            # Either would replace the role SAM writes, which only Lambda can take.
+            assert not {"Role", "AssumeRolePolicyDocument"} & set(resource["Properties"]), name
+
+
+def test_a_deploy_reaches_only_our_user_pool(access):
+    by_sid = {s["Sid"]: s for s in statements(roles(access)["ExecutionRole"])}
+    assert by_sid["SignInSettings"]["Resource"]["Sub"].endswith(":userpool/${UserPoolId}")
+    pattern = re.compile(access["Parameters"]["UserPoolId"]["AllowedPattern"])
+    assert pattern.match("eu-central-1_AbC123")
+    assert not pattern.match("*")
+
+
 def test_the_boundary_covers_what_the_app_asks_for(access, app):
     """A missing action deploys fine and fails only when a customer needs it. Fail here instead."""
     boundary = access["Resources"]["AppBoundary"]["Properties"]["PolicyDocument"]["Statement"]
