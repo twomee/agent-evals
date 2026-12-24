@@ -36,6 +36,12 @@ def test_user_pools_survive_stack_deletion_and_replacement(template):
         assert pool.get("UpdateReplacePolicy") == "Retain", name
 
 
+def test_orders_survive_stack_deletion_and_replacement(template):
+    orders = template["Resources"]["OrdersTable"]
+    assert orders.get("DeletionPolicy") == "Retain"
+    assert orders.get("UpdateReplacePolicy") == "Retain"
+
+
 def test_no_public_sign_up(template):
     for name, pool in _of_type(template, "AWS::Cognito::UserPool").items():
         assert pool["Properties"]["AdminCreateUserConfig"]["AllowAdminCreateUserOnly"] is True, name
