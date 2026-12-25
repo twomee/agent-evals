@@ -29,7 +29,8 @@ PLATFORM = "aarch64-manylinux2014"
 
 # Our code that goes in the zip. tools/ is the get_order Lambda: it does not belong here.
 CODE = ["runtime_main.py", "strands_agent", "common"]
-SCRATCH_CODE = ["scratch_runtime_main.py", "scratch_agent", "common"]
+# One zip for two Runtimes: the hand-built loop and the LangGraph one share everything but the loop.
+SCRATCH_CODE = ["scratch_runtime_main.py", "scratch_agent", "langgraph_agent", "common"]
 
 
 @dataclass(frozen=True)
@@ -41,12 +42,20 @@ class AgentPackage:
     # here into a platform-independent wheel, installed without their dependencies (those are
     # already in the locked list, installed as arm64 wheels).
     from_source: tuple[str, ...] = ()
+    # Locked, but left out of the zip, because our code never imports them.
+    left_out: tuple[str, ...] = ()
 
 
 PACKAGES = {
     "support": AgentPackage("agent", CODE, "agent"),
     "scratch": AgentPackage(
-        "scratch", SCRATCH_CODE, "scratch", from_source=("agent-from-scratch",)
+        "scratch",
+        SCRATCH_CODE,
+        "scratch",
+        from_source=("agent-from-scratch",),
+        # langchain-aws needs it only for embeddings. It has no wheel for PLATFORM, the one AWS
+        # documents, so with it the zip can't be built.
+        left_out=("numpy",),
     ),
 }
 
@@ -137,6 +146,7 @@ def install_dependencies(target: Path, package: AgentPackage = PACKAGES["support
     _run(
         [uv, "export", "--locked", "--only-group", package.group, "--no-hashes"]
         + ["--no-emit-project", "--output-file", str(exported)]
+        + [arg for name in package.left_out for arg in ("--no-emit-package", name)]
     )
     wheels, source = split_requirements(exported.read_text().splitlines(), package.from_source)
     platform = ["--python-platform", PLATFORM, "--python-version", PYTHON_VERSION]
@@ -147,6 +157,9 @@ def install_dependencies(target: Path, package: AgentPackage = PACKAGES["support
         + platform
         # Never build from source here: a C extension compiled for x86_64 would crash on arm64.
         + ["--only-binary", ":all:"]
+        # The list is complete, so nothing may be added to it: without this, uv brings back what
+        # was left out, in a version nobody locked.
+        + ["--no-deps"]
     )
     for requirement in source:
         # Pure Python, so the wheel built here runs anywhere. --no-deps: they're already in.

@@ -49,7 +49,12 @@ from evaluation.spans import (
 REGION = "eu-central-1"
 STACK = "agent-evals-dev"
 TASK_FILES = {"gate": "tasks.json", "capability": "capability.json"}
-AGENT_OUTPUTS = {"strands": "AgentRuntimeArn", "scratch": "ScratchRuntimeArn"}
+AGENT_OUTPUTS = {
+    "strands": "AgentRuntimeArn",
+    "scratch": "ScratchRuntimeArn",
+    # Not in the default --agents, so not in the gate: a third agent makes it half as long again.
+    "langgraph": "LangGraphRuntimeArn",
+}
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 

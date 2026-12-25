@@ -160,6 +160,11 @@ Saved in `evals/results/20261225-172839/`, 5 runs per task and agent.
 history, told to look the order up. If that fails too, the customer is told that the status couldn't
 be checked. On 480 saved gate answers it would have triggered 0 times.
 
+Measured on dev after the deploy (`evals/results/20261225-180500/`): in all 9 conversations of
+`repeats-the-status` that got an answer, the status was looked up again; the check caused it in 7.
+The 10th got a 503, because Bedrock throttled the call. One of the 9 is graded as failed only for
+writing "being **processed**".
+
 ## Left to the builder
 
 File and function names, the exact word lists (tested on real answers), and the layout of the report.

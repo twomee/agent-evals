@@ -126,9 +126,17 @@ def _as_list(value):
 
 
 AGENT_ROLES = ["AgentRuntimeRole", "ScratchRuntimeRole"]
-RUNTIMES = {"AgentRuntime": "runtime_main.py", "ScratchRuntime": "scratch_runtime_main.py"}
+RUNTIMES = {
+    "AgentRuntime": "runtime_main.py",
+    "ScratchRuntime": "scratch_runtime_main.py",
+    "LangGraphRuntime": "scratch_runtime_main.py",
+}
 # Which zip (scripts/package_agent.py PACKAGES) each Runtime runs.
-RUNTIME_PACKAGES = {"AgentRuntime": "support", "ScratchRuntime": "scratch"}
+RUNTIME_PACKAGES = {
+    "AgentRuntime": "support",
+    "ScratchRuntime": "scratch",
+    "LangGraphRuntime": "scratch",
+}
 OTEL_WRAPPER = "opentelemetry-instrument"
 
 
@@ -380,13 +388,15 @@ def test_runtime_forwards_only_the_authorization_header(template, runtime_name):
     assert config == {"RequestHeaderAllowlist": ["Authorization"]}
 
 
-def test_each_runtime_runs_as_its_own_role(template):
+def test_the_role_each_runtime_runs_as(template):
     roles = {
         name: template["Resources"][name]["Properties"]["RoleArn"]["GetAtt"] for name in RUNTIMES
     }
     assert roles == {
         "AgentRuntime": "AgentRuntimeRole.Arn",
         "ScratchRuntime": "ScratchRuntimeRole.Arn",
+        # The same code but the loop, so the same permissions.
+        "LangGraphRuntime": "ScratchRuntimeRole.Arn",
     }
 
 
@@ -437,7 +447,11 @@ def test_no_other_policy_of_an_agents_role_touches_dynamodb(template, role_name)
 
 @pytest.mark.parametrize(
     ("runtime_name", "package"),
-    [("AgentRuntime", "strands_agent"), ("ScratchRuntime", "scratch_agent")],
+    [
+        ("AgentRuntime", "strands_agent"),
+        ("ScratchRuntime", "scratch_agent"),
+        ("LangGraphRuntime", "scratch_agent"),
+    ],
 )
 def test_each_runtime_sets_every_setting_its_code_requires(template, runtime_name, package):
     # A setting the code requires but the template forgets is a Runtime that never starts.
@@ -527,5 +541,32 @@ def test_no_other_policy_touches_secrets_manager(template):
             assert "secretsmanager" not in str(policy), (role_name, policy["PolicyName"])
 
 
-def test_both_agents_are_traced(template):
+def test_the_two_runtimes_of_one_zip_differ_only_in_their_loop(template):
+    env = {
+        name: template["Resources"][name]["Properties"]["EnvironmentVariables"]
+        for name in ("ScratchRuntime", "LangGraphRuntime")
+    }
+    assert env["ScratchRuntime"]["AGENT_LOOP"] == "hand-built"
+    assert env["LangGraphRuntime"]["AGENT_LOOP"] == "langgraph"
+    changed = {k for k, v in env["LangGraphRuntime"].items() if env["ScratchRuntime"].get(k) != v}
+    assert changed == {"AGENT_LOOP", "OTEL_PYTHON_DISABLED_INSTRUMENTATIONS", "LANGSMITH_TRACING"}
+
+
+def test_langgraph_runs_are_not_traced_by_aws_or_sent_to_langsmith(template):
+    # AWS's LangChain instrumentation writes the whole conversation on its span, whatever the
+    # content switches say (seen locally, 2026-12-25).
+    from amazon.opentelemetry.distro import aws_opentelemetry_distro
+
+    env = template["Resources"]["LangGraphRuntime"]["Properties"]["EnvironmentVariables"]
+    ours = set(env["OTEL_PYTHON_DISABLED_INSTRUMENTATIONS"].split(","))
+    assert "aws_langchain" in ours
+    # Our list replaces the distro's default one, so it must still hold all of that.
+    source = Path(aws_opentelemetry_distro.__file__).read_text()
+    default = source.split("setdefault(\n                OTEL_PYTHON_DISABLED_INSTRUMENTATIONS,")[1]
+    default = "".join(re.findall(r'"([^"]*)"', default.split(")")[0]))
+    assert set(default.split(",")) <= ours and "http" in default
+    assert env["LANGSMITH_TRACING"] == "false"
+
+
+def test_every_agent_is_traced(template):
     assert sorted(_traced_runtimes(template)) == sorted(RUNTIMES)

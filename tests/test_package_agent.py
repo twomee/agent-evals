@@ -1,6 +1,7 @@
 import re
 import stat
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -99,6 +100,7 @@ def test_missing_uv_fails_loudly(monkeypatch, tmp_path):
 def test_scratch_zip_has_its_own_code_and_not_the_strands_agent():
     package = package_agent.PACKAGES["scratch"]
     assert "scratch_runtime_main.py" in package.code
+    assert "langgraph_agent" in package.code  # the second loop in the same zip
     assert "strands_agent" not in package.code and "tools" not in package.code
     assert package.group == "scratch"
 
@@ -123,3 +125,21 @@ def test_git_dependencies_are_split_from_the_wheels():
 def test_a_source_package_missing_from_the_lock_fails_loudly():
     with pytest.raises(PackagingError, match="agent-from-scratch"):
         package_agent.split_requirements(["httpx==0.29.0"], ("agent-from-scratch",))
+
+
+def test_the_zip_gets_the_locked_list_and_nothing_else(monkeypatch, tmp_path):
+    commands = []
+
+    def run(command):
+        commands.append(command)
+        if "export" in command:
+            exported = Path(command[command.index("--output-file") + 1])
+            exported.write_text("httpx==1.0\nagent-from-scratch @ git+https://x/y@abc\n")
+
+    monkeypatch.setattr(package_agent, "_run", run)
+    package_agent.install_dependencies(tmp_path / "deps", package_agent.PACKAGES["scratch"])
+
+    export, wheels, _ = commands
+    assert export[export.index("--no-emit-package") + 1] == "numpy"
+    # Without it, uv brings numpy back as langchain-aws's dependency, in an unlocked version.
+    assert "--no-deps" in wheels

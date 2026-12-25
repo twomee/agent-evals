@@ -84,8 +84,26 @@ built copy in `.aws-sam/build/`, not `template.yaml`. Skipping the build deploys
 template (seen 2026-12-11: the new zip needed `SESSIONS_TABLE`, the stale template didn't set
 it, the Runtime exited at start-up, and CloudFormation rolled back).
 
-There are two agents, each with its own zip: the Strands agent (`package_agent.py`, key
-`agent/...`) and the hand-built loop (`package_agent.py --agent scratch`, key `scratch/...`).
+There are three agents and two zips: the Strands agent (`package_agent.py`, key `agent/...`), and
+the hand-built and LangGraph agents, which share one (`package_agent.py --agent scratch`, key
+`scratch/...`). Those two are the same code around a different loop, picked by `AGENT_LOOP`.
+
+The LangGraph loop (`src/langgraph_agent/graph.py`) checks the answer inside the graph:
+
+```mermaid
+graph LR
+  start([question]) --> model
+  model -->|asked for a tool| tools --> model
+  model -->|answered| check_status
+  check_status -->|status nobody looked up, once| model
+  check_status -->|fine, or replaced| done([reply])
+```
+
+It isn't in the gate. Evaluate it by hand, from `src/`:
+
+```bash
+uv run python -m evaluation.run --agents langgraph --k 1 --ci-user
+```
 
 **`sam delete` does not delete the user pool.** It has `DeletionPolicy: Retain`, because a new
 pool gives every user a new `sub` (ADR 0002). Delete it by hand when you really mean it:

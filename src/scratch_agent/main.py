@@ -1,4 +1,6 @@
-"""AgentCore Runtime entry point for the hand-built agent: the Runtime's HTTP contract, wired up.
+"""AgentCore Runtime entry point for the hand-built and the LangGraph agent, wired up.
+
+AGENT_LOOP says which of the two this process is (loops.py).
 
 The Runtime calls POST /invocations with the JSON payload and GET /ping for health.
 BedrockAgentCoreApp serves both; it's only the HTTP shell, the same one the Strands agent uses,
@@ -6,7 +8,8 @@ so the two agents differ only in their loop.
 
 Run locally from src/ (every setting in settings.py must be set):
     MODEL_REGION=... MODEL_ID=... GATEWAY_URL=... SESSIONS_TABLE=... AWS_REGION=... \
-    COGNITO_ISSUER=... APP_CLIENT_ID=... TRACE_HMAC_SECRET=... uv run python -m scratch_agent.main
+    COGNITO_ISSUER=... APP_CLIENT_ID=... TRACE_HMAC_SECRET=... \
+    AGENT_LOOP=langgraph uv run python -m scratch_agent.main
 (add LOCAL_PORT=8081 if something else already uses 8080)
 """
 
@@ -23,7 +26,8 @@ from starlette.responses import JSONResponse
 from common.sessions import DynamoSessionStore, Session
 from common.support import authorization_header, bearer_token
 from common.token_verifier import CognitoTokenVerifier, InvalidTokenError
-from scratch_agent.bedrock_llm import bedrock_llm, client_config
+from scratch_agent.bedrock_llm import client_config
+from scratch_agent.loops import load_loop
 from scratch_agent.settings import ScratchSettings
 from scratch_agent.support import answer
 from scratch_agent.telemetry import Pseudonymizer, Telemetry, load_hmac_key
@@ -52,20 +56,19 @@ _telemetry = Telemetry(
             _settings.trace_hmac_secret,
         )
     ),
+    _settings.agent_loop,
 )
 
-_llm = _telemetry.traced_llm(
-    bedrock_llm(
-        boto3.client(
-            "bedrock-runtime",
-            region_name=_settings.model_region,
-            config=client_config(MODEL_TIMEOUT_SECONDS),
-        ),
-        _settings.model_id,
+_loop, _llm = load_loop(
+    _settings.agent_loop,
+    boto3.client(
+        "bedrock-runtime",
+        region_name=_settings.model_region,
+        config=client_config(MODEL_TIMEOUT_SECONDS),
     ),
     _settings.model_id,
+    _telemetry,
 )
-
 # Step 3. The `sub` becomes the sessions' DynamoDB key, so it must be one we verified
 # ourselves: if the Runtime's JWT check were ever removed, a forged token still can't read
 # another user's conversation. Same verifier as the Gateway interceptor (common/).
@@ -103,6 +106,7 @@ def invoke(payload: Any, context: RequestContext) -> JSONResponse:
         payload,
         lambda: McpToolbox(_settings.gateway_url, token),
         _llm,
+        loop=_loop,
         session=session,
         telemetry=_telemetry,
     )

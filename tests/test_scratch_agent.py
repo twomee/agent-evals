@@ -7,7 +7,9 @@ from types import SimpleNamespace
 import boto3
 import pytest
 from agent_from_scratch.manual.llm import LLMError
+from agent_from_scratch.manual.loop import run_agent
 from agent_from_scratch.mcp_tools.client import McpConnectionError
+from agent_from_scratch.shared.result import AgentResult
 from agent_from_scratch.shared.tools import Tool
 from fakes import FakeStore, FakeVerifier
 from moto import mock_aws
@@ -15,6 +17,7 @@ from moto import mock_aws
 from common.config import MissingSettingError
 from common.sessions import InvalidSessionError, Session, SessionStoreError
 from common.support import SYSTEM_PROMPT, authorization_header, bearer_token
+from langgraph_agent.run import run_graph
 from scratch_agent.settings import ScratchSettings
 from scratch_agent.support import (
     ToolsMisconfiguredError,
@@ -27,13 +30,14 @@ from scratch_agent.telemetry import TelemetryConfigError
 GATEWAY = "https://gw.example/mcp"
 ENV = {
     "MODEL_REGION": "il-central-1",
-    "MODEL_ID": "global.m",
+    "MODEL_ID": "global.amazon.nova-2-lite-v1:0",
     "GATEWAY_URL": GATEWAY,
     "SESSIONS_TABLE": "sessions",
     "AWS_REGION": "eu-central-1",
     "COGNITO_ISSUER": "https://cognito-idp.eu-central-1.amazonaws.com/pool",
     "APP_CLIENT_ID": "client",
     "TRACE_HMAC_SECRET": "trace-hmac-key",
+    "AGENT_LOOP": "hand-built",
 }
 FAKE_AWS = {"AWS_ACCESS_KEY_ID": "testing", "AWS_SECRET_ACCESS_KEY": "testing"}
 SCHEMA = {"type": "function", "function": {"name": "orders___get_order", "parameters": {}}}
@@ -270,9 +274,8 @@ class TestAnswer:
 
 
 # ---------------------------------------------------------------- the HTTP entry point
-@pytest.fixture
-def main(monkeypatch):
-    for name, value in {**ENV, **FAKE_AWS}.items():
+def start(monkeypatch, **settings):
+    for name, value in {**ENV, **FAKE_AWS, **settings}.items():
         monkeypatch.setenv(name, value)
     sys.modules.pop("scratch_agent.main", None)
     # Start-up reads the trace HMAC key from Secrets Manager: a fake one, in moto.
@@ -284,6 +287,11 @@ def main(monkeypatch):
     monkeypatch.setattr(module, "_verifier", FakeVerifier())
     monkeypatch.setattr(module, "_sessions", FakeStore())
     return module
+
+
+@pytest.fixture
+def main(monkeypatch):
+    return start(monkeypatch)
 
 
 def context(headers, session_id=None):
@@ -332,6 +340,24 @@ class TestEntryPoint:
         monkeypatch.setattr(main, "McpToolbox", lambda url, token: FakeToolbox(tools={}))
         response = main.invoke({"prompt": "hi"}, context({"Authorization": "Bearer A"}))
         assert response.status_code == 500
+
+    @pytest.mark.parametrize(
+        ("name", "loop"), [("hand-built", run_agent), ("langgraph", run_graph)]
+    )
+    def test_agent_loop_decides_which_loop_answers(self, monkeypatch, name, loop):
+        main = start(monkeypatch, AGENT_LOOP=name)
+        assert main._loop is loop and main._telemetry.agent_name == name
+
+        monkeypatch.setattr(main, "McpToolbox", lambda url, token: FakeToolbox())
+        used = []
+
+        def spy(*args, **kwargs):
+            used.append(args[1])
+            return AgentResult("Hi!", "answered", 1)
+
+        monkeypatch.setattr(main, "_loop", spy)
+        response = main.invoke({"prompt": "hi"}, context({"Authorization": "Bearer A"}))
+        assert response.status_code == 200 and used == [main._llm]
 
     def test_runtime_entry_file_starts_the_server(self, main, monkeypatch):
         started = []

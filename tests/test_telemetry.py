@@ -84,7 +84,7 @@ def telemetry(exporter):
     # Our own provider, not the global one: each test sees only its own spans.
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
-    return Telemetry(provider.get_tracer("test"), Pseudonymizer(KEY))
+    return Telemetry(provider.get_tracer("test"), Pseudonymizer(KEY), "hand-built")
 
 
 def run(telemetry, llm, tool_fn=lambda orderId: ORDER_DATA, user_id="sub-alice"):
