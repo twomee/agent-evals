@@ -151,6 +151,8 @@ One request each is not a measurement; step 5 runs k times. Both lose ~1.2 s to 
   Step 4: `.github/workflows/deploy-eval.yml` works (2026-12-25): a merge built, deployed to dev and
   ran the eval in ~17 minutes. PASS, 60/60 for both agents. The first run had stopped on a missing
   permission (expanding the SAM template), which left dev unchanged.
+  The next run (same agents, nothing to deploy) got a false FAIL: a correct answer said "can't find",
+  which the word list didn't have. Fixed; both runs' saved answers now grade 60/60 for both agents.
   Not proven yet: that the gate fails when the agent gets worse. That is step 5.
 - **The whole system in one picture**, with what's left: `docs/design/whole-system.png`. Zoom-ins:
   `zoom-deploy.png` (the three locks) and `zoom-question.png` (one question, step by step).
