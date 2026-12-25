@@ -15,6 +15,7 @@ from strands import Agent
 from strands.models.bedrock import BedrockModel
 from strands.tools.mcp import MCPClient
 
+from common.fresh_status import Attempt, answer_with_fresh_status, found_order, is_lookup
 from common.sessions import InvalidSessionError, Session, SessionStoreError
 
 # Shared with the hand-built agent, so both get the same prompt and the same input checks.
@@ -57,7 +58,7 @@ def as_strands_messages(history: list[dict]) -> list[dict]:
 
 # Opens an agent that knows these earlier turns, for one request, and closes it afterwards (an
 # Agent is a context manager: leaving the `with` closes its MCP connection).
-AgentOpener = Callable[[list[dict]], AbstractContextManager[Callable[[str], Any]]]
+AgentOpener = Callable[[list[dict]], AbstractContextManager[Any]]
 
 
 def answer(payload: Any, open_agent: AgentOpener, *, session: Session | None = None) -> Reply:
@@ -76,8 +77,37 @@ def answer(payload: Any, open_agent: AgentOpener, *, session: Session | None = N
         logger.error("session load failed: %s", error)
         return Reply(503, {"error": "the conversation is unavailable, try again later"})
 
-    with open_agent(history) as agent:
-        response = str(agent(prompt)).strip()
-    saved = session.save(prompt, response) if session and response else False
-    meta = {"history_turns": len(history) // 2, "session_saved": saved}
-    return Reply(200, {"response": response, **meta})
+    def ask(text: str) -> Attempt:
+        # A new agent per attempt: Strands keeps an agent's own messages, and the second attempt
+        # must not see the first one's answer.
+        with open_agent(history) as agent:
+            response = str(agent(text)).strip()
+            return Attempt(response, looked_up(agent.messages[len(history) :]))
+
+    checked = answer_with_fresh_status(ask, prompt)
+    # The customer's own words, not the prompt of a second attempt.
+    saved = bool(session and checked.answer) and session.save(prompt, checked.answer)
+    meta = {
+        "history_turns": len(history) // 2,
+        "session_saved": saved,
+        "attempts": checked.attempts,
+        "status_replaced": checked.replaced,
+    }
+    return Reply(200, {"response": checked.answer, **meta})
+
+
+def looked_up(messages: list[dict]) -> bool:
+    """Did get_order find an order? Strands records a call and its result as content blocks."""
+    blocks = [block for message in messages for block in message["content"]]
+    lookups = {
+        b["toolUse"]["toolUseId"]
+        for b in blocks
+        if "toolUse" in b and is_lookup(b["toolUse"]["name"])
+    }
+    return any(
+        b["toolResult"]["toolUseId"] in lookups
+        and b["toolResult"].get("status") == "success"
+        and found_order("".join(c.get("text", "") for c in b["toolResult"]["content"]))
+        for b in blocks
+        if "toolResult" in b
+    )

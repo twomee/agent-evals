@@ -6,8 +6,10 @@ own session id, so a run's spans are the spans with its session id.
 The reading is agent-agnostic. Both agents follow the GenAI semantic conventions:
     tools   spans with gen_ai.operation.name = execute_tool: gen_ai.tool.name, failed if ERROR
     turns   the agent's own `chat` spans. Not botocore's: every model call has one of each, so
-            counting both would double the turns (seen in step 4)
-    tokens  the invoke_agent span's gen_ai.usage.*: the whole run, counted once
+            counting both would double the turns (seen in step 4). Not failed ones either: a
+            throttled call that Strands made again is no turn (seen 2026-12-25)
+    tokens  the invoke_agent spans' gen_ai.usage.*, each counted once. A question has a second
+            one when its first answer named an unchecked status (common/fresh_status.py)
 
 Not here: tool arguments. They are HMAC'd (hand-built) or redacted (Strands), on purpose, so a
 wrong order id is caught by the answer instead (see evals/tasks.json, "similar-id").
@@ -35,6 +37,7 @@ class Trajectory:
     turns: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
+    attempts: int = 1  # invoke_agent spans of the question
 
 
 class SpansNotFoundError(RuntimeError):
@@ -50,8 +53,8 @@ class SpansNotFoundError(RuntimeError):
 def trajectory(spans: list[dict]) -> Trajectory | None:
     """None when the run has no invoke_agent span: the agent never ran (e.g. a 503 before the
     loop), or its spans haven't arrived yet."""
-    agent = next((s for s in spans if _operation(s) == "invoke_agent"), None)
-    if agent is None:
+    attempts = [s["attributes"] for s in spans if _operation(s) == "invoke_agent"]
+    if not attempts:
         return None
     tools = [
         ToolUse(
@@ -66,14 +69,16 @@ def trajectory(spans: list[dict]) -> Trajectory | None:
     turns = sum(
         1
         for s in spans
-        if _operation(s) == "chat" and not s["scope"]["name"].startswith(AUTO_INSTRUMENTATION)
+        if _operation(s) == "chat"
+        and not s["scope"]["name"].startswith(AUTO_INSTRUMENTATION)
+        and s.get("status", {}).get("code") != "ERROR"
     )
-    usage = agent["attributes"]
     return Trajectory(
         tools=tools,
         turns=turns,
-        input_tokens=int(usage.get("gen_ai.usage.input_tokens", 0)),
-        output_tokens=int(usage.get("gen_ai.usage.output_tokens", 0)),
+        input_tokens=sum(int(a.get("gen_ai.usage.input_tokens", 0)) for a in attempts),
+        output_tokens=sum(int(a.get("gen_ai.usage.output_tokens", 0)) for a in attempts),
+        attempts=len(attempts),
     )
 
 

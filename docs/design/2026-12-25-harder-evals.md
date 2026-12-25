@@ -135,6 +135,31 @@ evidence, though: an agent that is right 60% of the time gets 5/5 about once in 
 Predictions for the second measurement: Strands behaves differently from the hand-built agent
 (the user); the two behave about the same, as they get the same prompt, history and model (Claude).
 
+## Second measurement (2026-12-25, Strands with memory)
+
+Saved in `evals/results/20261225-172839/`, 5 runs per task and agent.
+
+| | Strands, with memory | Hand-built |
+|---|---|---|
+| `remembers-the-order` | 3/5, `other` x2 | 5/5 |
+| `checks-again` | 5/5 | 5/5 |
+| `repeats-the-status` (new) | 1/5, `answered_from_memory` x4 | 0/5, `answered_from_memory` x5 |
+| `tool-fails` | 5/5 | 5/5 |
+
+- **The wording decides.** "Is it still processing?" made both look the order up 10 of 10 times;
+  "Sorry, what's its status?" only 1 of 10. The 5/5 on `checks-again` hid this.
+- Both `other` failures looked up the right order and then refused to say what was in it. That is
+  not a memory problem. 3/5 against 5/5 is too few runs to call the agents different.
+- Three Strands answers show an extra turn: a Bedrock call that was throttled and made again. Failed
+  calls no longer count as turns.
+
+## A status is never sent from memory (issue 47)
+
+`common/fresh_status.py`, the same for both agents. An answer that names a status is sent only if
+`get_order` returned an order for this question ("no such order" doesn't count). Otherwise the agent is asked once more from the same
+history, told to look the order up. If that fails too, the customer is told that the status couldn't
+be checked. On 480 saved gate answers it would have triggered 0 times.
+
 ## Left to the builder
 
 File and function names, the exact word lists (tested on real answers), and the layout of the report.
