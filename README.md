@@ -106,7 +106,7 @@ there is no user pool yet: leave out `UserPoolId`, deploy the app, then run the 
 
 | Role | Who can take it | What it can do |
 |---|---|---|
-| `…-github-eval` | a job on `main` | read the stack and the traces |
+| `…-github-eval` | a job on `main` | read the stack, the traces and the CI test customer's login |
 | `…-github-deploy` | a job on `main` that declares `environment: dev` | upload code, start a deploy of the app stack |
 | `…-github-execution` | CloudFormation only | change the app's resources; not delete tables, user pools or secrets |
 
@@ -118,6 +118,19 @@ the boundary is what's missing.
 Put the `EvalRoleArn` and `DeployRoleArn` outputs in the GitHub repository variables
 `AWS_EVAL_ROLE_ARN` and `AWS_DEPLOY_ROLE_ARN`, then start the **AWS access check** workflow: it must
 pass on `main` and be refused on any other branch.
+
+### The customer CI signs in as (once, by hand)
+
+The eval asks its questions as a real customer: `ci-eval@example.com`, with its own test orders.
+Secrets Manager generates the password (in the access stack), so nobody ever sees it. After
+deploying both stacks, create the user from it, with your own AWS login:
+
+```bash
+uv run python scripts/setup_ci_user.py
+```
+
+It ends by signing in, so a success message means the eval job can too. Run it again when the user
+pool or the secret is replaced; it also puts changed test orders back.
 
 ### Get a token for a test user (dev)
 

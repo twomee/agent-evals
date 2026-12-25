@@ -39,7 +39,8 @@ Resources:
       ClientIdList:
         - sts.amazonaws.com
 
-  # The eval job: finds the Runtimes, reads their traces. It can't change anything.
+  # The eval job: finds the Runtimes, signs in as the test customer, reads the traces. It can't
+  # change anything.
   # Calling the agents needs no IAM permission: they accept a Cognito user's token.
   EvalRole:
     Type: AWS::IAM::Role
@@ -71,6 +72,24 @@ Resources:
                 Effect: Allow
                 Action: logs:FilterLogEvents
                 Resource: !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:aws/spans:*
+              - Sid: SignInAsTheTestCustomer
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref CiUserSecret
+
+  # The login of the customer that the eval signs in as. AWS generates the password, so nobody
+  # ever sees it. scripts/setup_ci_user.py creates the user from it. It lives here and not in
+  # template.yaml, so that no merge can change it or give an app role access to it.
+  CiUserSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub ${AppStackName}-github-ci-user
+      Description: Cognito login of the CI test customer (dev only, owns only test orders)
+      GenerateSecretString:
+        SecretStringTemplate: '{"username": "ci-eval@example.com"}' # reserved domain: no real inbox
+        GenerateStringKey: password
+        PasswordLength: 40
+        ExcludePunctuation: true
 
   # ------------------------------------------------------------ deploying the app
   # GitHub job -> DeployRole -> CloudFormation, as ExecutionRole -> roles capped by AppBoundary.
@@ -407,3 +426,6 @@ Outputs:
   ExecutionRoleArn:
     Description: The role that a GitHub deploy hands to CloudFormation (sam deploy --role-arn)
     Value: !GetAtt ExecutionRole.Arn
+  CiUserSecretArn:
+    Description: The CI test customer's login (read by scripts/setup_ci_user.py and the eval job)
+    Value: !Ref CiUserSecret
