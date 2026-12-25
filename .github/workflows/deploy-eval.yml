@@ -1,0 +1,192 @@
+# After every merge to main: deploy to dev, ask both agents every eval question, and decide.
+# PASS is green. FAIL (fix the agent) and INCONCLUSIVE (run it again) are red.
+#
+# The gate checks dev AFTER the deploy. It doesn't undo a bad one: dev is where it may break.
+name: Deploy and eval
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"] # these can't change an answer; a run takes ~20 minutes
+  workflow_dispatch:
+
+permissions: {} # each job asks for what it needs
+
+# One run at a time, deploy and eval together: a second deploy in the middle of an eval would mean
+# half the questions went to another version. A waiting run is replaced by a newer one, which
+# contains its changes. A running one is never cancelled: that could stop a deploy halfway.
+concurrency:
+  group: agent-evals-dev
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: eu-central-1
+  STACK: agent-evals-dev
+
+defaults:
+  run:
+    shell: bash # with pipefail: GitHub's default shell ignores a failure before a pipe
+
+# Actions are pinned to commits, not tags: these jobs can get AWS credentials, and a tag can move.
+jobs:
+  # Building runs other people's code (build tools, packages). So this job has no way into AWS:
+  # with id-token, that code could ask GitHub for a token itself, whatever step comes later.
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      support-key: ${{ steps.zips.outputs.support }}
+      scratch-key: ${{ steps.zips.outputs.scratch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12" # the Lambda runtime, for sam build
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: aws-actions/setup-sam@341eee193f458fa5aae5d52c94b0c5cf3a1c5a52 # v3
+        with:
+          use-installer: true
+      - name: Build the agents' zips
+        id: zips
+        run: |
+          python scripts/package_agent.py | tee support.log
+          python scripts/package_agent.py --agent scratch | tee scratch.log
+          echo "support=$(sed -n 's/^s3 key: //p' support.log)" >> "$GITHUB_OUTPUT"
+          echo "scratch=$(sed -n 's/^s3 key: //p' scratch.log)" >> "$GITHUB_OUTPUT"
+      - name: Build the functions
+        run: sam build
+      - name: Pack what the deploy needs
+        run: | # uv links files to its cache: store them as plain files, the deploy refuses links
+          mv .aws-sam/build build/functions
+          rm build/functions/template.yaml # the deploy takes the template from git, not from here
+          tar -czf bundle.tgz --hard-dereference -C build agent.zip scratch.zip functions
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bundle
+          path: bundle.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  # Trusts the build only for code, never for who may do what. The template (roles, permissions,
+  # sign-in) comes from the reviewed commit, and nothing the build made is run here.
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: dev # the deploy role accepts only a job that declares it
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: template.yaml # the only file this job needs
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bundle
+          # Outside the checkout: the build decides which files are in here, and one named
+          # template.yaml would replace the reviewed one.
+          path: ${{ runner.temp }}/artifact
+      - name: Unpack the code, plain files only
+        run: |
+          mkdir bundle && tar -xzf "$RUNNER_TEMP/artifact/bundle.tgz" -C bundle
+          # A link could make the upload read a file of this machine instead.
+          links=$(find bundle ! -type d \( ! -type f -o -links +1 \))
+          test -z "$links" || { echo "::error::links in the bundle: $links"; exit 1; }
+      - name: Point the reviewed template at the built code
+        run: |
+          awk '/^  [A-Za-z0-9]+:$/ { id = $1; sub(":", "", id) }
+               /^      CodeUri: / { $0 = "      CodeUri: bundle/functions/" id }
+               { print }' template.yaml > deploy.yaml
+      - uses: aws-actions/setup-sam@341eee193f458fa5aae5d52c94b0c5cf3a1c5a52 # v3
+        with:
+          use-installer: true
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true # the repo is public, so are its logs
+      - name: Upload the zips and deploy
+        env:
+          SUPPORT_KEY: ${{ needs.build.outputs.support-key }}
+          SCRATCH_KEY: ${{ needs.build.outputs.scratch-key }}
+          EXECUTION_ROLE: ${{ vars.AWS_EXECUTION_ROLE_ARN }}
+        run: |
+          for name in SUPPORT_KEY SCRATCH_KEY EXECUTION_ROLE; do
+            test -n "${!name}" || { echo "::error::$name is empty"; exit 1; }
+          done
+          # These two come from the build job, and end up in a path and in the parameters.
+          [[ $SUPPORT_KEY =~ ^agent/[0-9a-f]{16}\.zip$ && $SCRATCH_KEY =~ ^scratch/[0-9a-f]{16}\.zip$ ]] ||
+            { echo "::error::unexpected zip names"; exit 1; }
+          bucket=$(aws cloudformation describe-stacks --stack-name "$STACK" --output text \
+            --query "Stacks[0].Parameters[?ParameterKey=='AgentCodeBucket'].ParameterValue")
+          aws s3 cp --no-progress bundle/agent.zip "s3://$bucket/$SUPPORT_KEY"
+          aws s3 cp --no-progress bundle/scratch.zip "s3://$bucket/$SCRATCH_KEY"
+          sam deploy --template-file deploy.yaml \
+            --stack-name "$STACK" --region "$AWS_REGION" \
+            --role-arn "$EXECUTION_ROLE" --capabilities CAPABILITY_IAM \
+            --s3-bucket "$bucket" --s3-prefix "$STACK" \
+            --no-confirm-changeset --no-fail-on-empty-changeset \
+            --parameter-overrides AllowPasswordSignInFromCli=true AgentCodeBucket="$bucket" \
+              AgentCodeKey="$SUPPORT_KEY" ScratchCodeKey="$SCRATCH_KEY"
+
+  # No environment here, on purpose: this job runs on main too, and must not get the deploy role.
+  eval:
+    needs: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --locked
+      - id: aws
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_EVAL_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+      - name: Ask, grade and decide
+        working-directory: src
+        run: |
+          code=0
+          uv run python -m evaluation.run --k 5 --gate --ci-user --out ../build/eval || code=$?
+          case $code in
+            0) echo "::notice title=Gate::PASS" ;;
+            3) echo "::error title=Gate::FAIL - the agent got worse. Read the summary, then fix it." ;;
+            4) echo "::error title=Gate::INCONCLUSIVE - infrastructure failures. Re-run this job." ;;
+            *) echo "::error title=Eval::it crashed (exit $code), so there is no verdict" ;;
+          esac
+          exit "$code"
+      # Masking covers the log, not files, and an AWS error message can hold the account id.
+      - name: Take the account id out of the results
+        if: always()
+        env:
+          ACCOUNT: ${{ steps.aws.outputs.aws-account-id }}
+        run: |
+          if [ -n "$ACCOUNT" ] && [ -d build/eval ]; then
+            sed -i "s/$ACCOUNT/<account>/g" build/eval/*
+          fi
+      - name: Show the summary
+        if: always()
+        run: test ! -f build/eval/summary.md || cat build/eval/summary.md >> "$GITHUB_STEP_SUMMARY"
+      # Every answer and trajectory (test data only), so a run can be graded again: --regrade.
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: eval-results
+          path: build/eval
+          if-no-files-found: ignore
+          retention-days: 30
