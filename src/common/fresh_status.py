@@ -75,7 +75,8 @@ def found_order(result: str) -> bool:
 
 
 def is_unchecked(attempt: Attempt) -> bool:
-    return bool(attempt.answer and STATUS.search(attempt.answer)) and not attempt.looked_up
+    text = (attempt.answer or "").replace("*", "")  # the model writes "being **processed**"
+    return bool(STATUS.search(text)) and not attempt.looked_up
 
 
 def answer_with_fresh_status(ask: Callable[[str], Attempt], question: str) -> Checked:

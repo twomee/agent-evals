@@ -2,7 +2,7 @@
 
 Spans are opened by WRAPPING the loop's two injected dependencies (decided in step 4):
 
-    invoke_agent hand-built         agent_span(): around run_agent
+    invoke_agent <loop>             agent_span(): around the loop
     ├─ chat <model>                 traced_llm(): around each model call
     │  └─ Bedrock Runtime.Converse  botocore's own span (ADOT), nested under ours
     └─ execute_tool <name>          traced_tools(): around each tool fn
@@ -38,7 +38,6 @@ from botocore.exceptions import BotoCoreError, ClientError
 from opentelemetry import trace
 from opentelemetry.trace import Span, SpanKind, Status, StatusCode
 
-AGENT_NAME = "hand-built"
 PROVIDER = "aws.bedrock"
 MIN_KEY_BYTES = 32  # HMAC-SHA256's block is 64 bytes; under 32 the key is the weak part
 DIGEST_HEX_CHARS = 32  # 128 bits: no collisions at our scale, half the size of the full digest
@@ -84,6 +83,7 @@ def load_hmac_key(secrets_client: Any, secret_id: str) -> bytes:
 class Telemetry:
     tracer: trace.Tracer
     pseudonymize: Pseudonymizer
+    agent_name: str  # which loop: hand-built or langgraph
 
     def traced_llm(self, llm: LLMFn, model_id: str) -> LLMFn:
         def call(messages: list[dict], schemas: list[dict]) -> dict:
@@ -142,13 +142,13 @@ class Telemetry:
     @contextmanager
     def agent_span(self, *, user_id: str | None, session_id: str | None) -> Iterator[Span]:
         with self.tracer.start_as_current_span(
-            f"invoke_agent {AGENT_NAME}",
+            f"invoke_agent {self.agent_name}",
             kind=SpanKind.INTERNAL,
             record_exception=False,
             set_status_on_exception=False,
         ) as span:
             span.set_attribute("gen_ai.operation.name", "invoke_agent")
-            span.set_attribute("gen_ai.agent.name", AGENT_NAME)
+            span.set_attribute("gen_ai.agent.name", self.agent_name)
             if session_id:
                 span.set_attribute("session.id", session_id)  # random, AgentCore-issued
             if user_id:

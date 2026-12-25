@@ -29,7 +29,8 @@ PLATFORM = "aarch64-manylinux2014"
 
 # Our code that goes in the zip. tools/ is the get_order Lambda: it does not belong here.
 CODE = ["runtime_main.py", "strands_agent", "common"]
-SCRATCH_CODE = ["scratch_runtime_main.py", "scratch_agent", "common"]
+# One zip for two Runtimes: the hand-built loop and the LangGraph one share everything but the loop.
+SCRATCH_CODE = ["scratch_runtime_main.py", "scratch_agent", "langgraph_agent", "common"]
 
 
 @dataclass(frozen=True)

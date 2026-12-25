@@ -22,6 +22,8 @@ class ScratchSettings:
     # Step 4: the Secrets Manager secret (ARN or name) holding the key that pseudonymizes ids
     # in traces (the user's `sub`, tool arguments). See telemetry.py.
     trace_hmac_secret: str
+    # Which loop runs the agent: hand-built or langgraph. See loops.py.
+    agent_loop: str
 
     @classmethod
     def from_env(cls) -> "ScratchSettings":
@@ -36,4 +38,5 @@ class ScratchSettings:
             cognito_issuer=require_env("COGNITO_ISSUER"),
             app_client_id=require_env("APP_CLIENT_ID"),
             trace_hmac_secret=require_env("TRACE_HMAC_SECRET"),
+            agent_loop=require_env("AGENT_LOOP"),
         )

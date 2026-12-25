@@ -1,10 +1,12 @@
-"""One request to the hand-built support agent: tools from the Gateway, the loop, a reply.
+"""One request to the support agent: tools from the Gateway, the loop, a reply.
+
+The loop is a parameter: hand-built or LangGraph (loops.py). All the rest is the same code.
 
 No HTTP and no AgentCore here, so all of it is tested with fakes.
 
     payload --> check the prompt --> load the session's earlier turns (step 3)
             --> open the Gateway (customer's token) --> tools/list --> get_order there?
-            --> run_agent(prompt, bedrock_llm, tools, history)
+            --> loop(prompt, bedrock_llm, tools, history)
             --> a status nobody looked up? once more, or say so (common/fresh_status.py)
             --> save the turn --> Reply
 
@@ -37,6 +39,7 @@ from agent_from_scratch.shared.tools import Tool
 from common.fresh_status import Attempt, Checked, answer_with_fresh_status, found_order, is_lookup
 from common.sessions import InvalidSessionError, Session, SessionStoreError
 from common.support import SYSTEM_PROMPT, InvalidRequestError, Reply, extract_prompt
+from scratch_agent.loops import Loop
 from scratch_agent.telemetry import Telemetry
 
 logger = logging.getLogger(__name__)
@@ -81,6 +84,7 @@ def answer(
     open_toolbox: ToolboxOpener,
     llm: LLMFn,
     *,
+    loop: Loop = run_agent,
     session: Session | None = None,
     telemetry: Telemetry | None = None,
     sleep: Callable[[float], None] = time.sleep,
@@ -112,7 +116,7 @@ def answer(
             results: list[AgentResult] = []
 
             def ask(text: str) -> Attempt:
-                result = _run(text, llm, tools, history, session, telemetry)
+                result = _run(loop, text, llm, tools, history, session, telemetry)
                 results.append(result)
                 return Attempt(_final_answer(result), _looked_up(result))
 
@@ -139,6 +143,7 @@ def _looked_up(result: AgentResult) -> bool:
 
 
 def _run(
+    loop: Loop,
     prompt: str,
     llm: LLMFn,
     tools: dict[str, Tool],
@@ -147,13 +152,13 @@ def _run(
     telemetry: Telemetry | None,
 ) -> AgentResult:
     if telemetry is None:
-        return run_agent(prompt, llm, tools, system_prompt=SYSTEM_PROMPT, history=history)
+        return loop(prompt, llm, tools, system_prompt=SYSTEM_PROMPT, history=history)
     # The span covers the loop only (like Strands' invoke_agent), so the two compare fairly.
     with telemetry.agent_span(
         user_id=session.user_id if session else None,
         session_id=session.session_id if session else None,
     ) as span:
-        result = run_agent(
+        result = loop(
             prompt,
             llm,
             telemetry.traced_tools(tools),

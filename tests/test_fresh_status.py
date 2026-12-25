@@ -61,6 +61,7 @@ def test_a_second_attempt_without_an_answer_stays_without_one():
     [
         "Your order **124** is currently **processing**.",
         "It is still being processed.",
+        "Your order **124** is currently being **processed**.",  # seen 2026-12-25
         "Your order 123 has been shipped.",
         "It was Delivered yesterday.",
         "Order 126 was cancelled.",

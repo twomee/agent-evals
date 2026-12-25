@@ -602,11 +602,56 @@ Resources:
         APP_CLIENT_ID: !Ref UserPoolClient
         # Step 4. Read once at start-up; if it can't be read, the Runtime doesn't start.
         TRACE_HMAC_SECRET: !Ref TraceHmacKey
+        AGENT_LOOP: hand-built # src/scratch_agent/loops.py
         # Same two switches as AgentRuntime: no prompts, tool results or answers in telemetry.
         # (The second is for Strands, which this agent doesn't use; set anyway, so the rule
         # holds for every traced Runtime and the test stays one rule.)
         OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT: "false"
         OTEL_SEMCONV_STABILITY_OPT_IN: gen_ai_unredacted_attributes=
+
+  # The same zip, role and settings as ScratchRuntime; AGENT_LOOP makes it run the LangGraph loop.
+  # Sharing the role is a trade-off: the two do exactly the same things, so a second role would be
+  # a copy, but a permission added for one of them reaches both.
+  LangGraphRuntime:
+    Type: AWS::BedrockAgentCore::Runtime
+    Properties:
+      AgentRuntimeName: !Join ["_", [!Join ["_", !Split ["-", !Ref AWS::StackName]], langgraph]]
+      Description: The LangGraph agent loop (src/langgraph_agent), in the hand-built agent's zip.
+      RoleArn: !GetAtt ScratchRuntimeRole.Arn
+      AgentRuntimeArtifact:
+        CodeConfiguration:
+          Code:
+            S3:
+              Bucket: !Ref AgentCodeBucket
+              Prefix: !Ref ScratchCodeKey
+          Runtime: PYTHON_3_12
+          EntryPoint: [opentelemetry-instrument, scratch_runtime_main.py]
+      NetworkConfiguration:
+        NetworkMode: PUBLIC
+      ProtocolConfiguration: HTTP
+      AuthorizerConfiguration:
+        CustomJWTAuthorizer:
+          DiscoveryUrl: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}/.well-known/openid-configuration
+          AllowedClients: [!Ref UserPoolClient]
+      RequestHeaderConfiguration:
+        RequestHeaderAllowlist: [Authorization]
+      EnvironmentVariables:
+        AGENT_LOOP: langgraph
+        MODEL_REGION: !Ref ModelRegion
+        MODEL_ID: !Ref ModelInferenceProfile
+        GATEWAY_URL: !GetAtt Gateway.GatewayUrl
+        SESSIONS_TABLE: !Ref SessionsTable
+        COGNITO_ISSUER: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
+        APP_CLIENT_ID: !Ref UserPoolClient
+        TRACE_HMAC_SECRET: !Ref TraceHmacKey
+        OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT: "false"
+        OTEL_SEMCONV_STABILITY_OPT_IN: gen_ai_unredacted_attributes=
+        # AWS's own LangChain tracing also sees LangGraph, and writes the whole conversation on
+        # its span, whatever the two switches above say (seen locally, 2026-12-25). Ours stay.
+        # Setting this replaces the AWS distro's default list, so that list is repeated here.
+        OTEL_PYTHON_DISABLED_INSTRUMENTATIONS: "aws_langchain,http,sqlalchemy,psycopg2,pymysql,sqlite3,aiopg,asyncpg,mysql_connector,urllib3,requests,system_metrics,google-genai,jinja2"
+        # LangGraph brings LangSmith's client, which can send runs to LangSmith. Never here.
+        LANGSMITH_TRACING: "false"
 
 Outputs:
   GatewayUrl:
@@ -618,6 +663,9 @@ Outputs:
   ScratchRuntimeArn:
     Description: The hand-built agent. Call it like AgentRuntimeArn (README, "Call the deployed agent").
     Value: !GetAtt ScratchRuntime.AgentRuntimeArn
+  LangGraphRuntimeArn:
+    Description: The LangGraph agent. Call it like the other two.
+    Value: !GetAtt LangGraphRuntime.AgentRuntimeArn
   OrdersTableName:
     Value: !Ref OrdersTable
   TraceHmacKeyArn:

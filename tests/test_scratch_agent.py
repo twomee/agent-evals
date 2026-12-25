@@ -15,6 +15,7 @@ from moto import mock_aws
 from common.config import MissingSettingError
 from common.sessions import InvalidSessionError, Session, SessionStoreError
 from common.support import SYSTEM_PROMPT, authorization_header, bearer_token
+from scratch_agent.loops import load_loop
 from scratch_agent.settings import ScratchSettings
 from scratch_agent.support import (
     ToolsMisconfiguredError,
@@ -34,6 +35,7 @@ ENV = {
     "COGNITO_ISSUER": "https://cognito-idp.eu-central-1.amazonaws.com/pool",
     "APP_CLIENT_ID": "client",
     "TRACE_HMAC_SECRET": "trace-hmac-key",
+    "AGENT_LOOP": "hand-built",
 }
 FAKE_AWS = {"AWS_ACCESS_KEY_ID": "testing", "AWS_SECRET_ACCESS_KEY": "testing"}
 SCHEMA = {"type": "function", "function": {"name": "orders___get_order", "parameters": {}}}
@@ -202,6 +204,19 @@ class TestAnswer:
         # Saved as the customer asked it, without our added instruction.
         assert store.saves == [("alice", "s1", "What's its status?", "It has been shipped.")]
 
+    def test_the_langgraph_loop_checks_inside_the_run_so_the_wrapper_has_nothing_to_do(self):
+        store = FakeStore({("alice", "s1"): [("Where is order 42?", "It is processing.")]})
+        llm = scripted_llm(
+            says("It is processing."), calls_get_order("42"), says("It has been shipped.")
+        )
+        reply = answer(
+            {"prompt": "What's its status?"}, opener(FakeToolbox()), llm,
+            loop=load_loop("langgraph"), session=Session(store, "alice", "s1"), **NO_WAIT,
+        )  # fmt: skip
+        assert reply.body["response"] == "It has been shipped."
+        assert (reply.body["attempts"], reply.body["turns"]) == (1, 3)
+        assert store.saves == [("alice", "s1", "What's its status?", "It has been shipped.")]
+
     @pytest.mark.parametrize("found", [False, None], ids=["no such order", "tool failed"])
     def test_a_lookup_without_an_order_is_no_lookup(self, found):
         def down(orderId):  # noqa: N803 - the Gateway's argument name
@@ -332,6 +347,21 @@ class TestEntryPoint:
         monkeypatch.setattr(main, "McpToolbox", lambda url, token: FakeToolbox(tools={}))
         response = main.invoke({"prompt": "hi"}, context({"Authorization": "Bearer A"}))
         assert response.status_code == 500
+
+    def test_agent_loop_decides_which_loop_answers(self, main, monkeypatch):
+        monkeypatch.setattr(main, "McpToolbox", lambda url, token: FakeToolbox())
+        monkeypatch.setattr(main, "_llm", lambda messages, schemas: says("Hi!"))
+        assert main._loop is load_loop("hand-built") and main._telemetry.agent_name == "hand-built"
+
+        used = []
+
+        def langgraph(*args, **kwargs):
+            used.append("langgraph")
+            return load_loop("langgraph")(*args, **kwargs)
+
+        monkeypatch.setattr(main, "_loop", langgraph)
+        response = main.invoke({"prompt": "hi"}, context({"Authorization": "Bearer A"}))
+        assert response.status_code == 200 and used == ["langgraph"]
 
     def test_runtime_entry_file_starts_the_server(self, main, monkeypatch):
         started = []
