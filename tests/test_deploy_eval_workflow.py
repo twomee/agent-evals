@@ -24,7 +24,8 @@ def script(job):
 def test_only_main_deploys_never_a_pull_request(workflow):
     assert set(workflow["on"]) == {"push", "workflow_dispatch"}
     assert workflow["on"]["push"]["branches"] == ["main"]
-    assert workflow["jobs"]["deploy"]["if"] == "github.ref == 'refs/heads/main'"
+    for name in ("build", "deploy"):
+        assert workflow["jobs"][name]["if"] == "github.ref == 'refs/heads/main'", name
 
 
 def test_only_the_deploy_job_declares_the_environment(workflow):
@@ -44,11 +45,19 @@ def test_actions_that_run_next_to_credentials_are_pinned_to_a_commit(workflow):
     assert not [action for action in used if not PINNED.match(action)]
 
 
-def test_the_deploy_builds_before_it_has_credentials_and_uses_the_execution_role(workflow):
-    steps = workflow["jobs"]["deploy"]["steps"]
-    login = next(i for i, s in enumerate(steps) if "configure-aws-credentials" in s.get("uses", ""))
-    builds = [i for i, s in enumerate(steps) if re.search("package_agent|sam build", str(s))]
-    assert builds and max(builds) < login
+def test_building_happens_in_a_job_that_cannot_reach_aws(workflow):
+    # id-token is per job: any code that runs in the job can use it, before or after the login.
+    build, deploy = workflow["jobs"]["build"], workflow["jobs"]["deploy"]
+    assert workflow["permissions"] == {}
+    assert build["permissions"] == {"contents": "read"}
+    assert "environment" not in build
+    assert "package_agent" in script(build) and "sam build" in script(build)
+    assert deploy["needs"] == "build"
+    assert deploy["permissions"] == {"id-token": "write"}  # it can't even check out the repo
+    assert not re.search(r"package_agent|sam build|python|\buv\b|checkout", str(deploy["steps"]))
+
+
+def test_the_deploy_works_as_the_execution_role(workflow):
     assert '--role-arn "$EXECUTION_ROLE"' in script(workflow["jobs"]["deploy"])
 
 
@@ -61,7 +70,8 @@ def test_the_eval_runs_after_the_deploy_with_the_full_gate(workflow):
 
 
 def test_the_account_id_is_masked_in_every_job(workflow):
-    for name, job in workflow["jobs"].items():
+    for name in ("deploy", "eval"):
+        job = workflow["jobs"][name]
         logins = [s for s in job["steps"] if "configure-aws-credentials" in s.get("uses", "")]
         assert [s["with"]["mask-aws-account-id"] for s in logins] == [True], name
 

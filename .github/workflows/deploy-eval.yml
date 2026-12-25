@@ -29,14 +29,17 @@ defaults:
 
 # Actions are pinned to commits, not tags: these jobs can get AWS credentials, and a tag can move.
 jobs:
-  deploy:
+  # Building runs other people's code (build tools, packages). So this job has no way into AWS:
+  # with id-token, that code could ask GitHub for a token itself, whatever step comes later.
+  build:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    environment: dev # the deploy role accepts only a job that declares it
-    timeout-minutes: 30
+    timeout-minutes: 15
     permissions:
       contents: read
-      id-token: write
+    outputs:
+      support-key: ${{ steps.zips.outputs.support }}
+      scratch-key: ${{ steps.zips.outputs.scratch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -48,8 +51,6 @@ jobs:
       - uses: aws-actions/setup-sam@341eee193f458fa5aae5d52c94b0c5cf3a1c5a52 # v3
         with:
           use-installer: true
-
-      # Everything is built before this job has AWS credentials.
       - name: Build the agents' zips
         id: zips
         run: |
@@ -59,7 +60,32 @@ jobs:
           echo "scratch=$(sed -n 's/^s3 key: //p' scratch.log)" >> "$GITHUB_OUTPUT"
       - name: Build the functions
         run: sam build
+      - name: Pack what the deploy needs
+        run: tar -czf bundle.tgz build/agent.zip build/scratch.zip .aws-sam/build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bundle
+          path: bundle.tgz
+          if-no-files-found: error
+          retention-days: 7
 
+  # Runs no code from the repo or its packages: it only uploads what the build made.
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: dev # the deploy role accepts only a job that declares it
+    timeout-minutes: 30
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bundle
+      - run: tar -xzf bundle.tgz
+      - uses: aws-actions/setup-sam@341eee193f458fa5aae5d52c94b0c5cf3a1c5a52 # v3
+        with:
+          use-installer: true
       - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
@@ -67,8 +93,8 @@ jobs:
           mask-aws-account-id: true # the repo is public, so are its logs
       - name: Upload the zips and deploy
         env:
-          SUPPORT_KEY: ${{ steps.zips.outputs.support }}
-          SCRATCH_KEY: ${{ steps.zips.outputs.scratch }}
+          SUPPORT_KEY: ${{ needs.build.outputs.support-key }}
+          SCRATCH_KEY: ${{ needs.build.outputs.scratch-key }}
           EXECUTION_ROLE: ${{ vars.AWS_EXECUTION_ROLE_ARN }}
         run: |
           for name in SUPPORT_KEY SCRATCH_KEY EXECUTION_ROLE; do
@@ -78,7 +104,8 @@ jobs:
             --query "Stacks[0].Parameters[?ParameterKey=='AgentCodeBucket'].ParameterValue")
           aws s3 cp --no-progress build/agent.zip "s3://$bucket/$SUPPORT_KEY"
           aws s3 cp --no-progress build/scratch.zip "s3://$bucket/$SCRATCH_KEY"
-          sam deploy --stack-name "$STACK" --region "$AWS_REGION" \
+          sam deploy --template-file .aws-sam/build/template.yaml \
+            --stack-name "$STACK" --region "$AWS_REGION" \
             --role-arn "$EXECUTION_ROLE" --capabilities CAPABILITY_IAM \
             --s3-bucket "$bucket" --s3-prefix "$STACK" \
             --no-confirm-changeset --no-fail-on-empty-changeset \
