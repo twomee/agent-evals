@@ -171,6 +171,25 @@ def test_the_execution_role_may_expand_the_sam_template_and_start_nothing_else(a
     assert transform.endswith(":aws:transform/Serverless-2016-10-31")
 
 
+def test_a_deploy_can_create_an_agent_but_deletes_only_the_apps_own(access):
+    # The first new Runtime made from GitHub stopped here: its endpoint is checked against
+    # "runtime/*", and the permission named only our Runtimes.
+    allowed = {}
+    for s in statements(roles(access)["ExecutionRole"]):
+        for action in as_list(s["Action"]):
+            allowed.setdefault(action, []).extend(str(r) for r in as_list(s["Resource"]))
+
+    def on_any(action, kind):
+        return any(f"{kind}/*'" in resource for resource in allowed[action])
+
+    assert on_any("bedrock-agentcore:CreateAgentRuntimeEndpoint", ":runtime")
+    assert on_any("bedrock-agentcore:CreateWorkloadIdentity", "/workload-identity")
+    for action, resources in allowed.items():
+        if action.startswith("bedrock-agentcore:") and "Create" not in action:
+            assert "*" not in resources
+            assert not on_any(action, ":runtime") and not on_any(action, "/workload-identity")
+
+
 def test_permissions_are_given_only_under_the_boundary(access):
     gives = {"iam:CreateRole", "iam:PutRolePolicy", "iam:AttachRolePolicy"}
     found = set()
