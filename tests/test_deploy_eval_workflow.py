@@ -1,5 +1,6 @@
 """Guardrails on the workflow that holds AWS credentials (.github/workflows/deploy-eval.yml)."""
 
+import os
 import re
 import shutil
 import subprocess
@@ -66,7 +67,11 @@ def step(job, name):
 
 def bash(run, cwd):
     return subprocess.run(  # noqa: S603 - our own workflow's script
-        ["/bin/bash", "-eo", "pipefail", "-c", run], cwd=cwd, capture_output=True, text=True
+        ["/bin/bash", "-eo", "pipefail", "-c", run],
+        cwd=cwd,
+        env=os.environ | {"RUNNER_TEMP": str(cwd)},
+        capture_output=True,
+        text=True,
     )
 
 
@@ -74,6 +79,9 @@ def test_the_template_comes_from_the_commit_and_only_the_code_from_the_build(wor
     deploy = workflow["jobs"]["deploy"]
     checkout = next(s for s in deploy["steps"] if "actions/checkout" in s.get("uses", ""))
     assert checkout["with"]["sparse-checkout"] == "template.yaml"
+    # The build decides what is in the artifact, so it must not land on the reviewed files.
+    download = next(s for s in deploy["steps"] if "download-artifact" in s.get("uses", ""))
+    assert download["with"]["path"] == "${{ runner.temp }}/artifact"
     assert "--template-file deploy.yaml" in script(deploy)
 
     shutil.copy(ROOT / "template.yaml", tmp_path)
@@ -97,7 +105,8 @@ def test_a_bundle_with_links_is_refused(workflow, tmp_path, kind):
         (source / "link").symlink_to("/etc/hostname")
     if kind == "hard link":
         (source / "link").hardlink_to(source / "code.py")
-    with tarfile.open(tmp_path / "bundle.tgz", "w:gz") as tar:
+    (tmp_path / "artifact").mkdir()
+    with tarfile.open(tmp_path / "artifact" / "bundle.tgz", "w:gz") as tar:
         tar.add(source, arcname="functions")
     result = bash(step(workflow["jobs"]["deploy"], "Unpack the code, plain files only"), tmp_path)
     assert (result.returncode == 0) == (kind == "none"), result.stdout

@@ -92,9 +92,12 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: bundle
+          # Outside the checkout: the build decides which files are in here, and one named
+          # template.yaml would replace the reviewed one.
+          path: ${{ runner.temp }}/artifact
       - name: Unpack the code, plain files only
         run: |
-          mkdir bundle && tar -xzf bundle.tgz -C bundle
+          mkdir bundle && tar -xzf "$RUNNER_TEMP/artifact/bundle.tgz" -C bundle
           # A link could make the upload read a file of this machine instead.
           links=$(find bundle ! -type d \( ! -type f -o -links +1 \))
           test -z "$links" || { echo "::error::links in the bundle: $links"; exit 1; }
