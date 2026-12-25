@@ -67,7 +67,7 @@ def invoke(payload: Any, context: RequestContext) -> JSONResponse:
 
     reply = answer(payload, open_agent, session=session)
     # Log the outcome, not the conversation or the token: both can hold personal data.
-    logger.info("invoke status=%s", reply.status)
+    logger.info("invoke status=%s attempts=%s", reply.status, reply.body.get("attempts"))
     return JSONResponse(reply.body, status_code=reply.status)
 
 

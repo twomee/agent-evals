@@ -6,6 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 from fakes import FakeStore, FakeVerifier
+from strands import Agent, tool
+from strands.models import Model
 
 from common.config import MissingSettingError
 from common.sessions import InvalidSessionError, Session, SessionStoreError
@@ -18,6 +20,7 @@ from strands_agent.support_agent import (
     build_agent,
     extract_prompt,
     gateway_tools,
+    looked_up,
 )
 
 GATEWAY = "https://example-gateway.test/mcp"
@@ -44,9 +47,10 @@ ENV = {
 class FakeAgent:
     """Stands in for the Strands agent: records prompts, returns a fixed reply."""
 
-    def __init__(self, reply="Your order shipped."):
+    def __init__(self, reply="Your order shipped.", messages=()):
         self.reply = reply
         self.prompts = []
+        self.messages = list(messages)
 
     def __call__(self, prompt):
         self.prompts.append(prompt)
@@ -101,7 +105,7 @@ class TestExtractPrompt:
 
 class TestAnswer:
     def test_sends_the_prompt_and_returns_the_reply(self):
-        agent = FakeAgent("Your order shipped.\n")
+        agent = FakeAgent("Your order shipped.\n", lookup_messages())
 
         result = answer({"prompt": "Where is my order?"}, opener(agent))
 
@@ -116,6 +120,106 @@ class TestAnswer:
 
         assert result.status == 400 and "error" in result.body
         assert open_agent.histories == []  # no model call, no Gateway connection
+
+
+def lookup_messages(status="success", tool="orders___get_order"):
+    """What Strands adds to its messages when the model calls a tool."""
+    call = {"toolUse": {"toolUseId": "t1", "name": tool, "input": {"orderId": "124"}}}
+    result = {"toolResult": {"toolUseId": "t1", "status": status, "content": [{"text": "{}"}]}}
+    return [{"role": "assistant", "content": [call]}, {"role": "user", "content": [result]}]
+
+
+class TestFreshStatus:
+    HISTORY = [("Where is my order 124?", "It is processing.")]
+
+    def ask(self, *agents):
+        left, histories = list(agents), []
+
+        def open_agent(history):
+            histories.append(history)
+            return nullcontext(left.pop(0))
+
+        store = FakeStore({("alice", "s1"): self.HISTORY})
+        reply = answer(
+            {"prompt": "What's its status?"}, open_agent, session=Session(store, "alice", "s1")
+        )
+        return reply, store, histories
+
+    def test_a_status_from_memory_is_looked_up_by_a_new_agent_with_the_same_history(self):
+        from_memory = FakeAgent("It is processing.")
+        checked = FakeAgent("It has been shipped.")
+        # Strands keeps the history in the same list as this question's messages.
+        old = [{"role": "user", "content": [{"text": "q"}]}] * 2
+        from_memory.messages = list(old)
+        checked.messages = old + lookup_messages()
+
+        reply, store, histories = self.ask(from_memory, checked)
+
+        assert reply.body["response"] == "It has been shipped."
+        assert reply.body["attempts"] == 2
+        assert histories[0] == histories[1]  # the second never sees the first one's answer
+        # Saved as the customer asked it, without our added instruction.
+        assert store.saves == [("alice", "s1", "What's its status?", "It has been shipped.")]
+
+    def test_a_lookup_from_an_earlier_question_does_not_count(self):
+        agents = [FakeAgent("It is processing.", lookup_messages()) for _ in range(2)]
+        reply, _, _ = self.ask(*agents)  # the history is 2 messages: these are "earlier"
+        assert reply.body["status_replaced"] is True
+        assert "processing" not in reply.body["response"]
+
+    @pytest.mark.parametrize(
+        ("messages", "expected"),
+        [
+            (lookup_messages(), True),
+            (lookup_messages(tool="get_order"), True),
+            (lookup_messages(status="error"), False),
+            (lookup_messages(tool="orders___cancel_order"), False),
+            ([{"role": "assistant", "content": [{"text": "hi"}]}], False),
+        ],
+        ids=["success", "local name", "failed", "another tool", "no tool"],
+    )
+    def test_only_a_successful_get_order_is_a_lookup(self, messages, expected):
+        assert looked_up(messages) is expected
+
+    @pytest.mark.parametrize("fails", [False, True])
+    def test_reads_what_the_real_strands_loop_writes(self, fails):
+        @tool(name="orders___get_order")
+        def get_order(orderId: str) -> str:  # noqa: N803 - the Gateway's argument name
+            """Look an order up."""
+            if fails:
+                raise RuntimeError("down")
+            return "shipped"
+
+        agent = Agent(model=ScriptedModel(), tools=[get_order], callback_handler=None)
+        agent("Where is my order 124?")
+        assert looked_up(agent.messages) is not fails
+
+
+class ScriptedModel(Model):
+    """A model for the real Strands loop: calls get_order once, then answers."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def update_config(self, **config): ...
+
+    def get_config(self):
+        return {}
+
+    def structured_output(self, *args, **kwargs):
+        raise NotImplementedError
+
+    async def stream(self, *args, **kwargs):
+        self.calls += 1
+        yield {"messageStart": {"role": "assistant"}}
+        if self.calls == 1:
+            call = {"toolUse": {"toolUseId": "t1", "name": "orders___get_order"}}
+            yield {"contentBlockStart": {"start": call}}
+            yield {"contentBlockDelta": {"delta": {"toolUse": {"input": '{"orderId": "124"}'}}}}
+        else:
+            yield {"contentBlockDelta": {"delta": {"text": "Done."}}}
+        yield {"contentBlockStop": {}}
+        yield {"messageStop": {"stopReason": "tool_use" if self.calls == 1 else "end_turn"}}
 
 
 class TestSessions:

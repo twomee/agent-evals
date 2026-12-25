@@ -4,7 +4,9 @@ No HTTP and no AgentCore here, so all of it is tested with fakes.
 
     payload --> check the prompt --> load the session's earlier turns (step 3)
             --> open the Gateway (customer's token) --> tools/list --> get_order there?
-            --> run_agent(prompt, bedrock_llm, tools, history) --> save the turn --> Reply
+            --> run_agent(prompt, bedrock_llm, tools, history)
+            --> a status nobody looked up? once more, or say so (common/fresh_status.py)
+            --> save the turn --> Reply
 
 Every way it can fail maps to one status (decided for step 2, see STATUS.md):
     bad prompt                 400   the caller's fault; costs no model call
@@ -32,6 +34,7 @@ from agent_from_scratch.mcp_tools.client import McpConnectionError
 from agent_from_scratch.shared.result import AgentResult
 from agent_from_scratch.shared.tools import Tool
 
+from common.fresh_status import Attempt, Checked, answer_with_fresh_status, is_lookup
 from common.sessions import InvalidSessionError, Session, SessionStoreError
 from common.support import SYSTEM_PROMPT, InvalidRequestError, Reply, extract_prompt
 from scratch_agent.telemetry import Telemetry
@@ -106,7 +109,14 @@ def answer(
             toolbox = _connect(stack, open_toolbox, sleep)
             tools = _list_tools(toolbox)
             check_tools(tools)
-            result = _run(prompt, llm, tools, history, session, telemetry)
+            results: list[AgentResult] = []
+
+            def ask(text: str) -> Attempt:
+                result = _run(text, llm, tools, history, session, telemetry)
+                results.append(result)
+                return Attempt(_final_answer(result), _looked_up(result))
+
+            checked = answer_with_fresh_status(ask, prompt)
     except ToolsMisconfiguredError as error:
         logger.error("tools misconfigured: %s", error)
         return Reply(500, {"error": "the agent is not set up correctly"})
@@ -114,8 +124,18 @@ def answer(
         logger.warning("tools unavailable: %s", error)
         return Reply(503, {"error": "order lookup is unavailable, try again later"})
 
-    saved = _save_turn(session, prompt, result)
-    return _reply(result, history_turns=len(history) // 2, session_saved=saved)
+    # Only answered turns are saved: a failed one has no answer. The customer's own words, not
+    # the prompt of a second attempt.
+    saved = bool(session and checked.answer) and session.save(prompt, checked.answer)
+    return _reply(checked, results, history_turns=len(history) // 2, session_saved=saved)
+
+
+def _final_answer(result: AgentResult) -> str | None:
+    return result.answer.strip() if result.stop_reason == "answered" and result.answer else None
+
+
+def _looked_up(result: AgentResult) -> bool:
+    return any(is_lookup(call.name) and not call.failed for call in result.tool_calls)
 
 
 def _run(
@@ -144,13 +164,6 @@ def _run(
         return result
 
 
-def _save_turn(session: Session | None, prompt: str, result: AgentResult) -> bool:
-    """Save question + answer as one turn. Only answered turns: a failed one has no answer."""
-    if session is None or result.stop_reason != "answered" or not result.answer:
-        return False
-    return session.save(prompt, result.answer.strip())
-
-
 def _connect(stack: ExitStack, open_toolbox: ToolboxOpener, sleep) -> Toolbox:
     for attempt in range(1, CONNECT_ATTEMPTS + 1):
         try:
@@ -173,19 +186,25 @@ def _list_tools(toolbox: Toolbox) -> dict[str, Tool]:
         ) from error
 
 
-def _reply(result: AgentResult, *, history_turns: int, session_saved: bool) -> Reply:
+def _reply(
+    checked: Checked, results: list[AgentResult], *, history_turns: int, session_saved: bool
+) -> Reply:
+    result = results[-1]
     # Metadata only (names and counts, no user text): the eval reads it for trajectory and cost.
     meta = {
         "stop_reason": result.stop_reason,
-        "turns": result.turns,
-        "tools": [call.name for call in result.tool_calls],
-        "input_tokens": result.input_tokens,
-        "output_tokens": result.output_tokens,
+        # Of every attempt: a second one costs tokens too.
+        "turns": sum(r.turns for r in results),
+        "tools": [call.name for r in results for call in r.tool_calls],
+        "input_tokens": sum(r.input_tokens for r in results),
+        "output_tokens": sum(r.output_tokens for r in results),
+        "attempts": checked.attempts,
+        "status_replaced": checked.replaced,
         "history_turns": history_turns,  # earlier turns sent: input_tokens grows with it
         "session_saved": session_saved,
     }
-    if result.stop_reason == "answered" and result.answer:
-        return Reply(200, {"response": result.answer.strip(), **meta})
+    if checked.answer:
+        return Reply(200, {"response": checked.answer, **meta})
     if result.stop_reason == "llm_error":
         logger.warning("model call failed: %s", result.error)
         return Reply(503, {"error": "the model is unavailable, try again later", **meta})

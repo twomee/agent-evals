@@ -173,9 +173,40 @@ class TestAnswer:
         reply = answer({"prompt": "my secret address"}, opener(FakeToolbox()), llm, **NO_WAIT)
         assert set(reply.body) == {
             "response", "stop_reason", "turns", "tools", "input_tokens", "output_tokens",
-            "history_turns", "session_saved",
+            "history_turns", "session_saved", "attempts", "status_replaced",
         }  # fmt: skip
         assert "secret" not in str({k: v for k, v in reply.body.items() if k != "response"})
+
+    def test_a_status_from_memory_is_looked_up_before_it_is_sent(self):
+        store = FakeStore({("alice", "s1"): [("Where is order 42?", "It is processing.")]})
+        llm = scripted_llm(
+            says("It is processing."), calls_get_order("42"), says("It has been shipped.")
+        )
+        reply = answer(
+            {"prompt": "What's its status?"}, opener(FakeToolbox()), llm,
+            session=Session(store, "alice", "s1"), **NO_WAIT,
+        )  # fmt: skip
+
+        assert reply.body["response"] == "It has been shipped."
+        assert (reply.body["attempts"], reply.body["turns"]) == (2, 3)
+        assert reply.body["tools"] == ["orders___get_order"]
+        # The second attempt starts from the same history: the first answer isn't in it.
+        second = llm.requests[1][0]
+        assert [m["content"] for m in second[1:3]] == ["Where is order 42?", "It is processing."]
+        assert len(second) == 4 and second[3]["content"].startswith("What's its status?")
+        # Saved as the customer asked it, without our added instruction.
+        assert store.saves == [("alice", "s1", "What's its status?", "It has been shipped.")]
+
+    def test_a_failed_lookup_is_no_lookup(self):
+        def down(orderId):  # noqa: N803 - the Gateway's argument name
+            raise RuntimeError("down")
+
+        llm = scripted_llm(*[calls_get_order("42"), says("It is processing.")] * 2)
+        reply = answer(
+            {"prompt": "Where is 42?"}, opener(FakeToolbox(order_tool(down))), llm, **NO_WAIT
+        )
+        assert reply.status == 200 and reply.body["status_replaced"] is True
+        assert "processing" not in reply.body["response"]
 
     def test_bad_payload_never_opens_the_gateway_or_calls_the_model(self):
         llm = scripted_llm()

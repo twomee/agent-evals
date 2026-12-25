@@ -98,6 +98,16 @@ class TestTrajectory:
         assert trajectory([agent, ours]).tools[0].failed
         assert trajectory([agent, strands]).tools[0].failed
 
+    def test_a_second_attempt_adds_its_tokens(self):
+        # The status check asked the agent again: two invoke_agent spans in one request.
+        first = [span("a", "scratch_agent", "invoke_agent", **TOKENS)]
+        both = trajectory(first + SCRATCH_SPANS)
+        assert (both.attempts, both.input_tokens, both.output_tokens) == (2, 4564, 88)
+
+    def test_a_throttled_call_that_was_made_again_is_no_turn(self):
+        throttled = span("chat", "strands.telemetry.tracer", "chat", status="ERROR")
+        assert trajectory([*STRANDS_SPANS, throttled]).turns == 2
+
     def test_no_agent_span_means_no_trajectory(self):
         assert trajectory([span("POST /invocations", "starlette")]) is None
 

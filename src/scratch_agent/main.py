@@ -107,7 +107,12 @@ def invoke(payload: Any, context: RequestContext) -> JSONResponse:
         telemetry=_telemetry,
     )
     # Log the outcome, not the conversation or the token: both can hold personal data.
-    logger.info("invoke status=%s stop=%s", reply.status, reply.body.get("stop_reason"))
+    logger.info(
+        "invoke status=%s attempts=%s stop=%s",
+        reply.status,
+        reply.body.get("attempts"),
+        reply.body.get("stop_reason"),
+    )
     return JSONResponse(reply.body, status_code=reply.status)
 
 

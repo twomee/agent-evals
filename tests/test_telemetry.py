@@ -245,7 +245,11 @@ class TestPrivacy:
         def broken(orderId):
             raise RuntimeError(PERSONAL_IN_ERROR)
 
-        run(telemetry, scripted(calls_get_order("123"), says(ANSWER)), tool_fn=broken)
+        run(
+            telemetry,
+            scripted(calls_get_order("123"), says("I could not check it.")),
+            tool_fn=broken,
+        )
         tool = by_name(exporter)["execute_tool orders___get_order"]
         assert tool.status.status_code == StatusCode.ERROR
         assert tool.attributes["error.type"] == "RuntimeError"
