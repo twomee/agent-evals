@@ -98,11 +98,26 @@ and the roles are their own stack, [`infra/github-access.template.yaml`](infra/g
 which **CI never deploys**: a pipeline that can edit its own trust policy can let anyone in.
 
 ```bash
-aws cloudformation deploy --stack-name agent-evals-github-access --template-file infra/github-access.template.yaml --capabilities CAPABILITY_NAMED_IAM --region eu-central-1
+aws cloudformation deploy --stack-name agent-evals-github-access --template-file infra/github-access.template.yaml --capabilities CAPABILITY_NAMED_IAM --region eu-central-1 --parameter-overrides ArtifactBucket="$(aws cloudformation describe-stack-resource --region eu-central-1 --stack-name aws-sam-cli-managed-default --logical-resource-id SamCliSourceBucket --query StackResourceDetail.PhysicalResourceId --output text)" UserPoolId="$(aws cloudformation describe-stacks --region eu-central-1 --stack-name agent-evals-dev --query "Stacks[0].Outputs[?OutputKey=='UserPoolId'].OutputValue" --output text)"
 ```
 
-Put the `EvalRoleArn` output in the GitHub repository variable `AWS_EVAL_ROLE_ARN`, then start the
-**AWS access check** workflow: it must pass on `main` and be refused on any other branch.
+Deploy it **before** the app: the app's roles carry a permissions boundary that this stack creates. On a new account
+there is no user pool yet: leave out `UserPoolId`, deploy the app, then run the full command.
+
+| Role | Who can take it | What it can do |
+|---|---|---|
+| `…-github-eval` | a job on `main` | read the stack and the traces |
+| `…-github-deploy` | a job on `main` that declares `environment: dev` | upload code, start a deploy of the app stack |
+| `…-github-execution` | CloudFormation only | change the app's resources; not delete tables, user pools or secrets |
+
+`…-boundary` is the most any role of the app can do, whatever its own policy says. **When the app
+starts using a new AWS service**, add it to the execution role and the boundary here first, and
+deploy this stack by hand. An `AccessDenied` that ends in "no permissions boundary allows" means
+the boundary is what's missing.
+
+Put the `EvalRoleArn` and `DeployRoleArn` outputs in the GitHub repository variables
+`AWS_EVAL_ROLE_ARN` and `AWS_DEPLOY_ROLE_ARN`, then start the **AWS access check** workflow: it must
+pass on `main` and be refused on any other branch.
 
 ### Get a token for a test user (dev)
 

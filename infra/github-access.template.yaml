@@ -14,6 +14,21 @@ Parameters:
   AppStackName:
     Type: String
     Default: agent-evals-dev
+  GitHubEnvironment:
+    Type: String
+    Default: dev
+    AllowedPattern: ^[A-Za-z0-9_-]+$
+    Description: The GitHub environment a job must declare to get the deploy role
+  ArtifactBucket:
+    Type: String
+    Description: The S3 bucket that holds the agents' zips and SAM's packages (README has the command)
+  UserPoolId:
+    Type: String
+    # The app creates the pool, and needs this stack first. So on a new account, deploy this,
+    # then the app, then this again with the pool's id. Until then a deploy can't touch any pool.
+    Default: not-created-yet
+    AllowedPattern: ^(not-created-yet|[a-z0-9-]+_[A-Za-z0-9]+)$
+    Description: The app stack's UserPoolId output
 
 Resources:
   # "Tokens signed by GitHub are real." Alone it gives nobody access. One per account.
@@ -57,7 +72,338 @@ Resources:
                 Action: logs:FilterLogEvents
                 Resource: !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:aws/spans:*
 
+  # ------------------------------------------------------------ deploying the app
+  # GitHub job -> DeployRole -> CloudFormation, as ExecutionRole -> roles capped by AppBoundary.
+
+  # The most any role of the app can ever do. It gives nothing by itself: a role can do what its
+  # own policy AND this allow. So a merged template can ask for an admin role, and get one that
+  # can't do more than this. A new AWS service in the app must be added here first, by hand.
+  AppBoundary:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub ${AppStackName}-boundary # fixed: template.yaml refers to it by name
+      Description: The ceiling for every role that the app stack creates
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: CallNovaModels
+            Effect: Allow
+            Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
+            Resource: # any region: the agents use a global inference profile
+              - !Sub arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:inference-profile/global.amazon.nova-*
+              - !Sub arn:${AWS::Partition}:bedrock:*::foundation-model/amazon.nova-*
+          - Sid: UseTheAppsTables
+            Effect: Allow
+            Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem]
+            Resource: !Sub arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${AppStackName}-*
+          - Sid: CallTheAppsFunctions
+            Effect: Allow
+            Action: lambda:InvokeFunction
+            Resource: !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AppStackName}-*
+          - Sid: ReadTheTraceKey
+            Effect: Allow
+            Action: secretsmanager:GetSecretValue
+            Resource: !Sub arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:TraceHmacKey-*
+          - Sid: WriteLogs
+            Effect: Allow
+            Action:
+              - logs:CreateLogGroup
+              - logs:CreateLogStream
+              - logs:DescribeLogStreams
+              - logs:PutLogEvents
+            Resource:
+              - !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AppStackName}-*
+              - !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/bedrock-agentcore/runtimes/*
+          - Sid: FindLogGroups
+            Effect: Allow
+            Action: logs:DescribeLogGroups
+            Resource: !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:*
+          - Sid: SendTraces
+            Effect: Allow
+            Action:
+              - xray:PutTraceSegments
+              - xray:PutTelemetryRecords
+              - xray:GetSamplingRules
+              - xray:GetSamplingTargets
+            Resource: "*" # X-Ray has no resource-level permissions for these actions
+          - Sid: SendMetrics
+            Effect: Allow
+            Action: cloudwatch:PutMetricData
+            Resource: "*" # no resource ARN; the namespace limits it
+            Condition:
+              StringEquals:
+                cloudwatch:namespace: bedrock-agentcore
+
+  # The deploy job: uploads the code and asks CloudFormation to update one stack. It can't touch
+  # the resources themselves.
+  DeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${AppStackName}-github-deploy # fixed: GitHub's AWS_DEPLOY_ROLE_ARN points at it
+      Description: GitHub Actions on main, environment dev - start a deploy of the app stack
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Ref GitHubProvider
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                # Only a job that declares the environment has this sub. The eval job doesn't, so
+                # it can't take this role, although it runs on main too.
+                token.actions.githubusercontent.com:sub: !Sub ${RepoSubject}:environment:${GitHubEnvironment}
+                # With an environment, the branch is no longer in the sub, so check it here.
+                token.actions.githubusercontent.com:ref: refs/heads/main
+      Policies:
+        - PolicyName: start-deploy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: UploadTheCode
+                Effect: Allow
+                Action: [s3:PutObject, s3:GetObject]
+                Resource:
+                  - !Sub arn:${AWS::Partition}:s3:::${ArtifactBucket}/agent/*
+                  - !Sub arn:${AWS::Partition}:s3:::${ArtifactBucket}/scratch/*
+                  - !Sub arn:${AWS::Partition}:s3:::${ArtifactBucket}/${AppStackName}/*
+              - Sid: SeeWhatIsUploaded
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub arn:${AWS::Partition}:s3:::${ArtifactBucket}
+              # Without the condition, a change set could leave the execution role out.
+              - Sid: PlanAChangeOnlyAsTheExecutionRole
+                Effect: Allow
+                Action: cloudformation:CreateChangeSet
+                Resource: !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${AppStackName}/*
+                Condition:
+                  StringEquals:
+                    cloudformation:RoleArn: !GetAtt ExecutionRole.Arn
+              - Sid: ExpandTheSamTemplate
+                Effect: Allow
+                Action: cloudformation:CreateChangeSet
+                Resource: !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:aws:transform/Serverless-2016-10-31
+              - Sid: RunAndFollowTheChange
+                Effect: Allow
+                Action:
+                  - cloudformation:DescribeChangeSet
+                  - cloudformation:DeleteChangeSet
+                  - cloudformation:ExecuteChangeSet
+                  - cloudformation:DescribeStacks
+                  - cloudformation:DescribeStackEvents
+                  - cloudformation:GetTemplate
+                  - cloudformation:GetTemplateSummary
+                Resource: !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${AppStackName}/*
+              - Sid: HandCloudFormationItsRole
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt ExecutionRole.Arn
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: cloudformation.amazonaws.com
+
+  # What CloudFormation may do for the app stack. Only CloudFormation can take it.
+  # Left out on purpose, so no merge can do it: deleting tables, user pools or secrets, creating
+  # user pools or secrets, reading data or secret values, sharing a table or function with
+  # another account, and removing or editing the boundary.
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${AppStackName}-github-execution
+      Description: CloudFormation, when GitHub deploys the app stack
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudformation.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: app-roles
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: GivePermissionsOnlyUnderTheBoundary
+                Effect: Allow
+                Action:
+                  - iam:CreateRole
+                  - iam:PutRolePolicy
+                  - iam:DeleteRolePolicy
+                  - iam:AttachRolePolicy
+                  - iam:DetachRolePolicy
+                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${AppStackName}-*
+                Condition:
+                  StringEquals:
+                    iam:PermissionsBoundary: !Ref AppBoundary
+              # IAM can't limit WHO a role trusts, so a merge could let an outside account take an
+              # app role (still under the boundary). A test on template.yaml and review stop that.
+              - Sid: MaintainTheAppsRoles
+                Effect: Allow
+                Action:
+                  - iam:GetRole
+                  - iam:GetRolePolicy
+                  - iam:ListRolePolicies
+                  - iam:ListAttachedRolePolicies
+                  - iam:UpdateAssumeRolePolicy
+                  - iam:UpdateRole
+                  - iam:UpdateRoleDescription
+                  - iam:TagRole
+                  - iam:UntagRole
+                  - iam:DeleteRole
+                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${AppStackName}-*
+              - Sid: GiveTheAppsRolesToLambdaAndAgentCore
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${AppStackName}-*
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: [lambda.amazonaws.com, bedrock-agentcore.amazonaws.com]
+              # GitHub's own roles share the app's name prefix. Without this, a merge could change
+              # who may take them (UpdateAssumeRolePolicy has no boundary condition).
+              - Sid: NeverTouchGitHubsRoles
+                Effect: Deny
+                Action: iam:*
+                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${AppStackName}-github-*
+              - Sid: LetAgentCoreHaveItsServiceRole
+                Effect: Allow
+                Action: iam:CreateServiceLinkedRole
+                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/runtime-identity.bedrock-agentcore.amazonaws.com/*
+                Condition:
+                  StringEquals:
+                    iam:AWSServiceName: runtime-identity.bedrock-agentcore.amazonaws.com
+        - PolicyName: app-resources
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadTheUploadedCode
+                Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion]
+                Resource:
+                  - !Sub arn:${AWS::Partition}:s3:::${ArtifactBucket}/agent/*
+                  - !Sub arn:${AWS::Partition}:s3:::${ArtifactBucket}/scratch/*
+                  - !Sub arn:${AWS::Partition}:s3:::${ArtifactBucket}/${AppStackName}/*
+              - Sid: Functions
+                Effect: Allow
+                Action:
+                  - lambda:CreateFunction
+                  - lambda:DeleteFunction
+                  - lambda:GetFunction
+                  - lambda:GetFunctionCodeSigningConfig
+                  - lambda:GetFunctionConfiguration
+                  - lambda:GetFunctionRecursionConfig
+                  - lambda:GetFunctionScalingConfig
+                  - lambda:GetRuntimeManagementConfig
+                  - lambda:ListTags
+                  - lambda:TagResource
+                  - lambda:UntagResource
+                  - lambda:UpdateFunctionCode
+                  - lambda:UpdateFunctionConfiguration
+                Resource: !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AppStackName}-*
+              - Sid: FunctionLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:DeleteLogGroup
+                  - logs:DescribeIndexPolicies
+                  - logs:GetDataProtectionPolicy
+                  - logs:ListTagsForResource
+                  - logs:PutRetentionPolicy
+                  - logs:TagResource
+                  - logs:UntagResource
+                Resource: !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AppStackName}-*
+              - Sid: FindLogGroups
+                Effect: Allow
+                Action: [logs:DescribeLogGroups, logs:DescribeResourcePolicies]
+                Resource: "*" # list actions: CloudFormation looks its log groups up with them
+              - Sid: TablesButNotTheirDataOrDeletion
+                Effect: Allow
+                Action:
+                  - dynamodb:CreateTable
+                  - dynamodb:DescribeContinuousBackups
+                  - dynamodb:DescribeContributorInsights
+                  - dynamodb:DescribeKinesisStreamingDestination
+                  - dynamodb:DescribeTable
+                  - dynamodb:DescribeTimeToLive
+                  - dynamodb:GetResourcePolicy
+                  - dynamodb:ListTagsOfResource
+                  - dynamodb:TagResource
+                  - dynamodb:UntagResource
+                  - dynamodb:UpdateContinuousBackups
+                  - dynamodb:UpdateTable
+                  - dynamodb:UpdateTimeToLive
+                Resource: !Sub arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${AppStackName}-*
+              - Sid: SignInSettings
+                Effect: Allow
+                Action:
+                  - cognito-idp:CreateUserPoolClient
+                  - cognito-idp:DeleteUserPoolClient
+                  - cognito-idp:DescribeUserPool
+                  - cognito-idp:DescribeUserPoolClient
+                  - cognito-idp:GetUserPoolMfaConfig
+                  - cognito-idp:ListTagsForResource
+                  - cognito-idp:SetUserPoolMfaConfig
+                  - cognito-idp:TagResource
+                  - cognito-idp:UntagResource
+                  - cognito-idp:UpdateUserPool
+                  - cognito-idp:UpdateUserPoolClient
+                Resource: !Sub arn:${AWS::Partition}:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/${UserPoolId}
+              - Sid: SeeTheTraceKeyNotItsValue
+                Effect: Allow
+                Action: secretsmanager:DescribeSecret
+                Resource: !Sub arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:TraceHmacKey-*
+              - Sid: CreateAgentsAndGateways
+                Effect: Allow
+                Action: [bedrock-agentcore:CreateAgentRuntime, bedrock-agentcore:CreateGateway]
+                Resource: "*" # they have no ARN before they exist
+              - Sid: AgentsAndGateways
+                Effect: Allow
+                Action:
+                  - bedrock-agentcore:CreateAgentRuntimeEndpoint
+                  - bedrock-agentcore:CreateGatewayTarget
+                  - bedrock-agentcore:DeleteAgentRuntime
+                  - bedrock-agentcore:DeleteAgentRuntimeEndpoint
+                  - bedrock-agentcore:DeleteGateway
+                  - bedrock-agentcore:DeleteGatewayTarget
+                  - bedrock-agentcore:GetAgentRuntime
+                  - bedrock-agentcore:GetAgentRuntimeEndpoint
+                  - bedrock-agentcore:GetGateway
+                  - bedrock-agentcore:GetGatewayTarget
+                  - bedrock-agentcore:ListTagsForResource
+                  - bedrock-agentcore:SynchronizeGatewayTargets
+                  - bedrock-agentcore:TagResource
+                  - bedrock-agentcore:UntagResource
+                  - bedrock-agentcore:UpdateAgentRuntime
+                  - bedrock-agentcore:UpdateAgentRuntimeEndpoint
+                  - bedrock-agentcore:UpdateGateway
+                  - bedrock-agentcore:UpdateGatewayTarget
+                Resource:
+                  - !Sub arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:gateway/${AppStackName}-*
+                  # Runtime names can't hold "-", so template.yaml turns it into "_".
+                  - !Sub
+                    - arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:runtime/${Name}_*
+                    - Name: !Join ["_", !Split ["-", !Ref AppStackName]]
+              # AgentCore creates one identity per Runtime and per Gateway, with the same name.
+              - Sid: AgentIdentities
+                Effect: Allow
+                Action:
+                  - bedrock-agentcore:CreateWorkloadIdentity
+                  - bedrock-agentcore:DeleteWorkloadIdentity
+                Resource:
+                  - !Sub arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:workload-identity-directory/default
+                  - !Sub arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:workload-identity-directory/default/workload-identity/${AppStackName}-*
+                  - !Sub
+                    - arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:workload-identity-directory/default/workload-identity/${Name}_*
+                    - Name: !Join ["_", !Split ["-", !Ref AppStackName]]
+
 Outputs:
   EvalRoleArn:
     Description: Value of the GitHub repository variable AWS_EVAL_ROLE_ARN
     Value: !GetAtt EvalRole.Arn
+  DeployRoleArn:
+    Description: Value of the GitHub repository variable AWS_DEPLOY_ROLE_ARN
+    Value: !GetAtt DeployRole.Arn
+  ExecutionRoleArn:
+    Description: The role that a GitHub deploy hands to CloudFormation (sam deploy --role-arn)
+    Value: !GetAtt ExecutionRole.Arn

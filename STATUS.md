@@ -1,6 +1,6 @@
 # STATUS
 
-_Updated 2026-12-22._
+_Updated 2026-12-24._
 
 ## Where it stands
 
@@ -143,8 +143,13 @@ One request each is not a measurement; step 5 runs k times. Both lose ~1.2 s to 
 
 - **CI eval gate (#26):** step 1 (pass rule, `src/evaluation/gate.py`) done; the saved eval passes it.
   Step 2: GitHub's OIDC access works from `main` and is refused from another branch (2026-12-22,
-  built in the console; now `infra/github-access.template.yaml`). Next: the deploy role, the CI
-  test user, the workflow, then prove it with a deliberately worse prompt.
+  built in the console; now `infra/github-access.template.yaml`). The deploy role, CloudFormation's
+  execution role and the permissions boundary are written, not deployed yet. Next: deploy them, the
+  CI test user, the workflow, then prove it with a deliberately worse prompt.
+- **Permissions boundary, tried in the console (2026-12-24):** a role with `AdministratorAccess` and
+  an S3-read boundary could list buckets and not tables ("no permissions boundary allows"). Without
+  the policy, buckets were refused too ("no identity-based policy allows"): a boundary gives nothing.
+- Not limited by the boundary: a bad merge can still break dev, or weaken a check in the app itself.
 - A merge can also weaken the gate itself (`evals/gate.json`). Only review protects that file.
 - Not seen yet: the agent's 503 as AgentCore returns it. Expected as 424 "Received error (503)",
   like the 401 on 2026-12-10. If the text differs, the gate says FAIL, not INCONCLUSIVE.

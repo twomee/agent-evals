@@ -38,3 +38,48 @@ jobs:
             echo "the role can list tables: it has more access than it should"; exit 1
           fi
           grep -q AccessDenied <<<"$out" && echo "refused, as it should be"
+
+  # Declaring the environment changes the token's sub, and the deploy role accepts only that sub.
+  deploy-role:
+    runs-on: ubuntu-latest
+    environment: dev
+    timeout-minutes: 5
+    steps:
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: eu-central-1
+          mask-aws-account-id: true
+      - name: Allowed - read the stack it deploys
+        run: |
+          aws cloudformation describe-stacks --stack-name agent-evals-dev \
+            --query 'Stacks[0].StackStatus' --output text
+      - name: Denied - touch a resource directly, without CloudFormation
+        run: |
+          if out=$(aws lambda list-functions 2>&1); then
+            echo "the role can list functions: it has more access than it should"; exit 1
+          fi
+          grep -q AccessDenied <<<"$out" && echo "refused, as it should be"
+
+  # On main too, but without the environment, like the eval job. It must not get the deploy role.
+  deploy-role-without-the-environment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - id: attempt
+        continue-on-error: true
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: eu-central-1
+          mask-aws-account-id: true
+          disable-retry: true
+      - name: Denied - the attempt must have failed
+        env:
+          ROLE: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          OUTCOME: ${{ steps.attempt.outcome }}
+        run: |
+          # An empty variable also fails the attempt, and would prove nothing.
+          test -n "$ROLE" || { echo "AWS_DEPLOY_ROLE_ARN is not set"; exit 1; }
+          test "$OUTCOME" = failure || { echo "a job without the environment got in"; exit 1; }
+          echo "refused, as it should be"

@@ -47,6 +47,11 @@ Parameters:
     Default: amazon.nova-2-lite-v1:0
     Description: The model behind the profile (the profile ID without "global.").
 
+Globals:
+  Function:
+    # The roles SAM creates for the functions get the same ceiling as the roles written below.
+    PermissionsBoundary: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${AWS::StackName}-boundary
+
 Conditions:
   PasswordSignInFromCli: !Equals [!Ref AllowPasswordSignInFromCli, "true"]
 
@@ -106,6 +111,9 @@ Resources:
   # ------------------------------------------------------------ the get_order tool (arrows 5b-6)
   OrdersTable:
     Type: AWS::DynamoDB::Table
+    # Orders are data nobody can rebuild: no template change may delete them.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       BillingMode: PAY_PER_REQUEST
       # userId (partition) + orderId (sort): every read must name the owner, so one user's
@@ -217,10 +225,13 @@ Resources:
       LogGroupName: !Sub /aws/lambda/${AWS::StackName}-identity-interceptor
       RetentionInDays: 14
 
+  # Every role here carries the boundary from infra/github-access.template.yaml: the most it can
+  # ever do. GitHub's deploys are refused a role without it, and a test fails first.
   GatewayRole:
     Type: AWS::IAM::Role
     Properties:
       Description: AgentCore Gateway - may invoke its interceptor and the get_order tool, nothing else.
+      PermissionsBoundary: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${AWS::StackName}-boundary
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
@@ -308,6 +319,7 @@ Resources:
     Type: AWS::IAM::Role
     Properties:
       Description: The support agent on AgentCore Runtime - may call one model, and log.
+      PermissionsBoundary: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${AWS::StackName}-boundary
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
@@ -434,6 +446,7 @@ Resources:
       # No RoleName: CloudFormation names it, so it can create a replacement before deleting
       # the old one. A fixed name would collide with itself on replacement.
       Description: The hand-built agent on AgentCore Runtime - one model, its sessions table, logs.
+      PermissionsBoundary: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${AWS::StackName}-boundary
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
