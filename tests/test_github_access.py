@@ -156,6 +156,21 @@ def test_a_deploy_always_runs_as_the_execution_role(access):
     }
 
 
+def test_the_execution_role_may_expand_the_sam_template_and_start_nothing_else(access):
+    # CloudFormation expands `Transform:` as the execution role, not as the role that asked.
+    # The first deploy from GitHub stopped on exactly this.
+    creates = [
+        s
+        for s in statements(roles(access)["ExecutionRole"])
+        if any(a.startswith("cloudformation:") for a in as_list(s["Action"]))
+    ]
+    assert [(s["Effect"], s["Action"]) for s in creates] == [
+        ("Allow", "cloudformation:CreateChangeSet")
+    ]
+    transform = creates[0]["Resource"]["Sub"]
+    assert transform.endswith(":aws:transform/Serverless-2016-10-31")
+
+
 def test_permissions_are_given_only_under_the_boundary(access):
     gives = {"iam:CreateRole", "iam:PutRolePolicy", "iam:AttachRolePolicy"}
     found = set()

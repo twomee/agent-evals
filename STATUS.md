@@ -148,7 +148,9 @@ One request each is not a measurement; step 5 runs k times. Both lose ~1.2 s to 
   under the boundary, with all their spans; a job on `main` gets the deploy role only with the `dev`
   environment. Not proven yet: a real deploy through these roles.
   Step 3: the CI test user is live (2026-12-25): confirmed, signs in, owns the four eval orders.
-  Step 4: `.github/workflows/deploy-eval.yml` is written, not run yet. Checked before writing it:
+  Step 4: `.github/workflows/deploy-eval.yml` is merged. Its first run (2026-12-25) built and
+  uploaded the code, then stopped before changing dev: the execution role couldn't expand the SAM
+  template. Fixed in the access stack, which is deployed by hand. Checked before writing it:
   the live endpoint moved to the new version ~5 s before CloudFormation finished (both agents,
   2026-12-13), so the eval tests the new version. Next: step 5, a deliberately worse prompt.
 - **The whole system in one picture**, with what's left: `docs/design/whole-system.png`. Zoom-ins:
