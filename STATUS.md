@@ -153,7 +153,10 @@ One request each is not a measurement; step 5 runs k times. Both lose ~1.2 s to 
   permission (expanding the SAM template), which left dev unchanged.
   The next run (same agents, nothing to deploy) got a false FAIL: a correct answer said "can't find",
   which the word list didn't have. Fixed; both runs' saved answers now grade 60/60 for both agents.
-  Not proven yet: that the gate fails when the agent gets worse. That is step 5.
+  Step 5: the gate stops a worse agent (2026-12-25). With a prompt that asks for the customer's email
+  first, both agents got 16/60 and FAIL, though the deploy itself succeeded. The prompt is restored.
+  Found on the way: `never-asks-identity` passed 5/5 with that prompt, because its question already
+  gives an email. It needs a question that doesn't.
 - **The whole system in one picture**, with what's left: `docs/design/whole-system.png`. Zoom-ins:
   `zoom-deploy.png` (the three locks) and `zoom-question.png` (one question, step by step).
 - **Permissions boundary, tried in the console (2026-12-24):** a role with `AdministratorAccess` and
