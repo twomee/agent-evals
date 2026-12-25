@@ -25,7 +25,6 @@ import logging
 import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager, ExitStack
-from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from agent_from_scratch.manual.loop import LLMFn, run_agent
@@ -33,8 +32,8 @@ from agent_from_scratch.mcp_tools.client import McpConnectionError
 from agent_from_scratch.shared.result import AgentResult
 from agent_from_scratch.shared.tools import Tool
 
-from common.support import SYSTEM_PROMPT, InvalidRequestError, extract_prompt
-from scratch_agent.sessions import InvalidSessionError, SessionStore, SessionStoreError
+from common.sessions import InvalidSessionError, Session, SessionStoreError
+from common.support import SYSTEM_PROMPT, InvalidRequestError, Reply, extract_prompt
 from scratch_agent.telemetry import Telemetry
 
 logger = logging.getLogger(__name__)
@@ -51,21 +50,6 @@ class Toolbox(Protocol):
 
 # Opens the Gateway for one request and closes it afterwards (McpToolbox, or a fake in tests).
 ToolboxOpener = Callable[[], AbstractContextManager[Toolbox]]
-
-
-@dataclass(frozen=True)
-class Reply:
-    status: int
-    body: dict[str, Any] = field(default_factory=dict)
-
-
-@dataclass(frozen=True)
-class Session:
-    """Whose conversation this is. user_id comes from the VERIFIED token, never the payload."""
-
-    store: SessionStore
-    user_id: str
-    session_id: str
 
 
 class ToolsUnavailableError(Exception):
@@ -110,7 +94,7 @@ def answer(
 
     # Before the Gateway and the model: if the history is gone, fail before anything costs.
     try:
-        history = session.store.load(session.user_id, session.session_id) if session else []
+        history = session.history() if session else []
     except InvalidSessionError as error:
         return Reply(400, {"error": str(error)})
     except SessionStoreError as error:
@@ -164,12 +148,7 @@ def _save_turn(session: Session | None, prompt: str, result: AgentResult) -> boo
     """Save question + answer as one turn. Only answered turns: a failed one has no answer."""
     if session is None or result.stop_reason != "answered" or not result.answer:
         return False
-    try:
-        session.store.save_turn(session.user_id, session.session_id, prompt, result.answer.strip())
-    except SessionStoreError as error:
-        logger.error("session save failed, the answer still goes back: %s", error)
-        return False
-    return True
+    return session.save(prompt, result.answer.strip())
 
 
 def _connect(stack: ExitStack, open_toolbox: ToolboxOpener, sleep) -> Toolbox:

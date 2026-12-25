@@ -1,8 +1,12 @@
 """The support agent: what it is told, which model and tools it uses, how one request is answered.
 
 No HTTP and no AgentCore here, so it can be tested without a server or AWS.
+
+Memory is ours (common/sessions.py), the same as the hand-built agent's. Strands' own session
+manager stays off: with both, every earlier turn would reach the model twice.
 """
 
+import logging
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from typing import Any
@@ -11,14 +15,19 @@ from strands import Agent
 from strands.models.bedrock import BedrockModel
 from strands.tools.mcp import MCPClient
 
+from common.sessions import InvalidSessionError, Session, SessionStoreError
+
 # Shared with the hand-built agent, so both get the same prompt and the same input checks.
 from common.support import (  # noqa: F401 - re-exported for callers and tests
     MAX_PROMPT_CHARS,
     SYSTEM_PROMPT,
     InvalidRequestError,
+    Reply,
     extract_prompt,
 )
 from strands_agent.settings import AgentSettings
+
+logger = logging.getLogger(__name__)
 
 
 def gateway_tools(gateway_url: str, authorization: str) -> MCPClient:
@@ -30,21 +39,45 @@ def gateway_tools(gateway_url: str, authorization: str) -> MCPClient:
     return MCPClient(url=gateway_url, headers={"Authorization": authorization})
 
 
-def build_agent(settings: AgentSettings, tools: list[Any]) -> Agent:
+def build_agent(settings: AgentSettings, tools: list[Any], history: list[dict]) -> Agent:
     model = BedrockModel(model_id=settings.model_id, region_name=settings.model_region)
-    return Agent(model=model, system_prompt=SYSTEM_PROMPT, tools=tools, callback_handler=None)
+    return Agent(
+        model=model,
+        system_prompt=SYSTEM_PROMPT,
+        tools=tools,
+        messages=as_strands_messages(history),
+        callback_handler=None,
+    )
 
 
-# Opens an agent for one request and closes it afterwards (an Agent is a context manager:
-# leaving the `with` closes its MCP connection).
-AgentOpener = Callable[[], AbstractContextManager[Callable[[str], Any]]]
+def as_strands_messages(history: list[dict]) -> list[dict]:
+    """The store keeps plain text; Strands wants Bedrock's shape, a list of content blocks."""
+    return [{"role": m["role"], "content": [{"text": m["content"]}]} for m in history]
 
 
-def answer(payload: Any, open_agent: AgentOpener) -> dict[str, str]:
-    """Answer one request. Bad input becomes an error response, and never opens an agent."""
+# Opens an agent that knows these earlier turns, for one request, and closes it afterwards (an
+# Agent is a context manager: leaving the `with` closes its MCP connection).
+AgentOpener = Callable[[list[dict]], AbstractContextManager[Callable[[str], Any]]]
+
+
+def answer(payload: Any, open_agent: AgentOpener, *, session: Session | None = None) -> Reply:
+    """Answer one request. Bad input or a lost history never opens an agent.
+
+    session None: a one-shot question (no earlier turns, nothing saved).
+    Same statuses as the hand-built agent: 400 for the caller's fault, 503 for an outage.
+    """
     try:
         prompt = extract_prompt(payload)
-    except InvalidRequestError as error:
-        return {"error": str(error)}
-    with open_agent() as agent:
-        return {"response": str(agent(prompt)).strip()}
+        history = session.history() if session else []
+    except (InvalidRequestError, InvalidSessionError) as error:
+        return Reply(400, {"error": str(error)})
+    except SessionStoreError as error:
+        # Without its history the answer could be wrong: fail before anything costs.
+        logger.error("session load failed: %s", error)
+        return Reply(503, {"error": "the conversation is unavailable, try again later"})
+
+    with open_agent(history) as agent:
+        response = str(agent(prompt)).strip()
+    saved = session.save(prompt, response) if session and response else False
+    meta = {"history_turns": len(history) // 2, "session_saved": saved}
+    return Reply(200, {"response": response, **meta})

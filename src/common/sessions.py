@@ -1,7 +1,8 @@
-"""Session memory for the hand-built agent: earlier turns of a conversation, in DynamoDB.
+"""Session memory for both agents: earlier turns of a conversation, in DynamoDB.
 
 The model is stateless. A session "remembers" only because we load its earlier turns and send
-them again (run_agent's `history`). Decided for step 3 (see DECISIONS.md):
+them again. One store for both agents, so an eval compares two loops, not two memories.
+Decided in Phase 3, step 3 (see DECISIONS.md):
 
 - One item per TURN (question + answer together): a history can never end with a question
   that has no answer, and a turn is one write.
@@ -17,13 +18,17 @@ them again (run_agent's `history`). Decided for step 3 (see DECISIONS.md):
 Narrower than agent-from-scratch's Store Protocol on purpose: no facts, no per-message append.
 """
 
+import logging
 import re
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 from boto3.dynamodb.conditions import Key
 from botocore.exceptions import BotoCoreError, ClientError
+
+logger = logging.getLogger(__name__)
 
 MAX_TURNS = 10
 TTL_DAYS = 7
@@ -47,6 +52,28 @@ class SessionStore(Protocol):
         ...
 
     def save_turn(self, user_id: str, session_id: str, question: str, answer: str) -> None: ...
+
+
+@dataclass(frozen=True)
+class Session:
+    """Whose conversation this is. user_id comes from the VERIFIED token, never the payload."""
+
+    store: SessionStore
+    user_id: str
+    session_id: str
+
+    def history(self) -> list[dict]:
+        return self.store.load(self.user_id, self.session_id)
+
+    def save(self, question: str, answer: str) -> bool:
+        """False if it couldn't be saved. The answer was already produced and paid for, so it
+        still goes back to the customer: only the next question won't remember this turn."""
+        try:
+            self.store.save_turn(self.user_id, self.session_id, question, answer)
+        except SessionStoreError as error:
+            logger.error("session save failed, the answer still goes back: %s", error)
+            return False
+        return True
 
 
 class DynamoSessionStore:

@@ -4,7 +4,7 @@ import boto3
 import pytest
 from moto import mock_aws
 
-from scratch_agent.sessions import (
+from common.sessions import (
     DynamoSessionStore,
     InvalidSessionError,
     SessionStoreError,

@@ -400,8 +400,8 @@ def test_scratch_code_key_matches_what_the_packager_prints(template):
 
 
 # ---------------------------------------------------------------- step 3: sessions
-def _scratch_policy(template, name):
-    role = template["Resources"]["ScratchRuntimeRole"]["Properties"]
+def _policy(template, name, role_name="ScratchRuntimeRole"):
+    role = template["Resources"][role_name]["Properties"]
     return next(p for p in role["Policies"] if p["PolicyName"] == name)["PolicyDocument"]
 
 
@@ -414,8 +414,9 @@ def test_sessions_are_keyed_by_user_then_session_and_expire(template):
     assert "TableName" not in table  # replaceable without a name collision
 
 
-def test_hand_built_role_may_only_load_and_save_its_own_sessions_table(template):
-    statements = _scratch_policy(template, "sessions-table")["Statement"]
+@pytest.mark.parametrize("role_name", AGENT_ROLES)
+def test_agents_may_only_load_and_save_turns_in_the_sessions_table(template, role_name):
+    statements = _policy(template, "sessions-table", role_name)["Statement"]
     assert statements == [
         {
             "Effect": "Allow",
@@ -425,24 +426,30 @@ def test_hand_built_role_may_only_load_and_save_its_own_sessions_table(template)
     ]
 
 
-def test_no_other_policy_of_the_hand_built_role_touches_dynamodb(template):
-    role = template["Resources"]["ScratchRuntimeRole"]["Properties"]
+@pytest.mark.parametrize("role_name", AGENT_ROLES)
+def test_no_other_policy_of_an_agents_role_touches_dynamodb(template, role_name):
+    role = template["Resources"][role_name]["Properties"]
     for policy in role["Policies"]:
         if policy["PolicyName"] == "sessions-table":
             continue
         assert "dynamodb" not in str(policy), policy["PolicyName"]
 
 
-def test_scratch_runtime_sets_every_setting_the_code_requires(template):
+@pytest.mark.parametrize(
+    ("runtime_name", "package"),
+    [("AgentRuntime", "strands_agent"), ("ScratchRuntime", "scratch_agent")],
+)
+def test_each_runtime_sets_every_setting_its_code_requires(template, runtime_name, package):
     # A setting the code requires but the template forgets is a Runtime that never starts.
-    settings = (TEMPLATE_PATH.parent / "src/scratch_agent/settings.py").read_text()
+    settings = (TEMPLATE_PATH.parent / f"src/{package}/settings.py").read_text()
     required = set(re.findall(r'require_env\("([A-Z_]+)"\)', settings))
-    provided = set(template["Resources"]["ScratchRuntime"]["Properties"]["EnvironmentVariables"])
+    provided = set(template["Resources"][runtime_name]["Properties"]["EnvironmentVariables"])
     assert required - provided == {"AWS_REGION"}  # the only one the Runtime sets itself
 
 
-def test_scratch_agent_verifies_tokens_against_what_its_runtime_trusts(template):
-    runtime = template["Resources"]["ScratchRuntime"]["Properties"]
+@pytest.mark.parametrize("runtime_name", RUNTIMES)
+def test_agents_verify_tokens_against_what_their_runtime_trusts(template, runtime_name):
+    runtime = template["Resources"][runtime_name]["Properties"]
     env = runtime["EnvironmentVariables"]
     trusted = runtime["AuthorizerConfiguration"]["CustomJWTAuthorizer"]
     assert env["COGNITO_ISSUER"] == template["Outputs"]["Issuer"]["Value"]
@@ -502,7 +509,7 @@ def test_the_trace_key_is_generated_and_kept(template):
 
 
 def test_hand_built_role_may_only_read_the_trace_key(template):
-    statements = _scratch_policy(template, "trace-hmac-key")["Statement"]
+    statements = _policy(template, "trace-hmac-key")["Statement"]
     assert statements == [
         {
             "Effect": "Allow",
