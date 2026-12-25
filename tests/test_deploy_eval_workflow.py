@@ -150,3 +150,27 @@ def test_the_account_id_is_out_of_the_results_before_they_are_published(workflow
 
 def test_a_failure_before_a_pipe_stops_the_job(workflow):
     assert workflow["defaults"]["run"]["shell"] == "bash"  # explicit bash means pipefail
+
+
+@pytest.mark.parametrize("name", ["deploy-eval.yml", "aws-access-check.yml"])
+def test_role_arns_are_secrets_so_the_public_log_never_shows_the_account(name):
+    # GitHub prints a step's inputs before the AWS action starts masking. A secret is masked from
+    # the first line; a variable is printed as it is.
+    text = (ROOT / ".github" / "workflows" / name).read_text()
+    assert "secrets.AWS_EVAL_ROLE_ARN" in text
+    assert "vars." not in text
+
+
+def test_the_deploy_log_leaves_out_the_stack_outputs_but_still_fails(workflow, tmp_path):
+    deploy = script(workflow["jobs"]["deploy"])
+    assert deploy.index("::add-mask::$bucket") < deploy.index("aws s3 cp")
+    hide = (
+        re.search(r"sam deploy .+\|\n(?: *#.*\n)* *(sed -u .+)", deploy, re.DOTALL).group(1).strip()
+    )
+    log = """UPDATE_COMPLETE AWS::Lambda::Function
+CloudFormation outputs from deployed stack
+Value   https://tools.gateway.example/mcp
+Successfully created/updated stack - agent-evals-dev"""
+    shown = bash(f"cat <<'LOG' | {hide}\n{log}\nLOG", tmp_path)
+    assert shown.stdout.splitlines() == [log.splitlines()[0], log.splitlines()[-1]]
+    assert bash(f"false | {hide}", tmp_path).returncode != 0  # a failed deploy stays failed
