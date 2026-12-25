@@ -5,6 +5,7 @@ Run from src/, with a test user's access token in $TOKEN (README, "Get a token")
     uv run python -m evaluation.run --k 1 --agents scratch --tasks-only shipped   # a quick check
     uv run python -m evaluation.run --regrade ../evals/results/<time>   # new graders, same runs
     uv run python -m evaluation.run --k 5 --gate   # and decide: exit 0 PASS, 3 FAIL, 4 INCONCLUSIVE
+In CI (.github/workflows/deploy-eval.yml) --ci-user signs in as the CI test customer instead.
 
 It reads the Runtime ARNs from the stack's outputs (never hardcoded: a replaced Runtime has a
 new ARN), calls each agent as the customer would, waits for the runs' spans to reach CloudWatch
@@ -29,6 +30,7 @@ from pathlib import Path
 import boto3
 from agent_from_scratch.shared.evals import Task, load_tasks
 
+from evaluation.ci_login import sign_in
 from evaluation.client import Invocation, invoke, new_session_id
 from evaluation.gate import EXIT_CODES, judge, load_policy, overall, render_gate
 from evaluation.grading import AgentReport, Run, report
@@ -155,6 +157,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--regrade", type=Path, help="a results folder: grade its saved runs again")
     parser.add_argument("--gate", action="store_true", help="exit 0 PASS, 3 FAIL, 4 INCONCLUSIVE")
     parser.add_argument("--policy", type=Path, default=REPO_ROOT / "evals" / "gate.json")
+    parser.add_argument("--ci-user", action="store_true", help="sign in as the CI test customer")
+    parser.add_argument("--out", type=Path, help="results folder (default: evals/results/<time>)")
     args = parser.parse_args(argv)
     if args.gate and args.tasks_only:
         parser.error("--gate needs every task: --tasks-only could skip the critical ones")
@@ -173,7 +177,7 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_CODES[overall(verdicts)]
 
     token = os.environ.get("TOKEN", "").strip()
-    if not token:
+    if not token and not args.ci_user:
         print("Set $TOKEN to a test user's access token first (README).", file=sys.stderr)
         return 2
     tasks = all_tasks
@@ -182,6 +186,13 @@ def main(argv: list[str] | None = None) -> int:
         tasks = [t for t in tasks if t.id in wanted]
     outputs = stack_outputs(boto3.client("cloudformation", region_name=REGION), STACK)
     arns = {name: outputs[AGENT_OUTPUTS[name]] for name in args.agents.split(",")}
+    if args.ci_user:
+        token = sign_in(
+            boto3.client("secretsmanager", region_name=REGION),
+            boto3.client("cognito-idp", region_name=REGION),
+            STACK,
+            outputs["UserPoolClientId"],
+        )
 
     start_ms = int(time.time() * 1000) - 60_000  # a minute of slack for clock skew
     invocations = run_all(tasks, arns, token, args.k)
@@ -204,14 +215,15 @@ def main(argv: list[str] | None = None) -> int:
     if verdicts:
         summary = render_gate(verdicts) + "\n" + summary
 
-    out = REPO_ROOT / "evals" / "results" / datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+    started = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+    out = args.out or REPO_ROOT / "evals" / "results" / started
     out.mkdir(parents=True)
     (out / "summary.md").write_text(summary, encoding="utf-8")
     with (out / "runs.jsonl").open("w", encoding="utf-8") as file:
         for run in runs:
             file.write(json.dumps(asdict(run), default=str) + "\n")
     print(summary)
-    print(f"written to {out.relative_to(REPO_ROOT)}")
+    print(f"written to {out}")
     return EXIT_CODES[overall(verdicts)] if verdicts else 0
 
 

@@ -147,8 +147,10 @@ One request each is not a measurement; step 5 runs k times. Both lose ~1.2 s to 
   execution role and the permissions boundary are deployed (2026-12-25): both agents still answer
   under the boundary, with all their spans; a job on `main` gets the deploy role only with the `dev`
   environment. Not proven yet: a real deploy through these roles.
-  Step 3: the CI test user's secret and `scripts/setup_ci_user.py` are written, not run yet. Next:
-  the workflow, then prove it with a deliberately worse prompt.
+  Step 3: the CI test user is live (2026-12-25): confirmed, signs in, owns the four eval orders.
+  Step 4: `.github/workflows/deploy-eval.yml` is written, not run yet. Checked before writing it:
+  the live endpoint moved to the new version ~5 s before CloudFormation finished (both agents,
+  2026-12-13), so the eval tests the new version. Next: step 5, a deliberately worse prompt.
 - **The whole system in one picture**, with what's left: `docs/design/whole-system.png`. Zoom-ins:
   `zoom-deploy.png` (the three locks) and `zoom-question.png` (one question, step by step).
 - **Permissions boundary, tried in the console (2026-12-24):** a role with `AdministratorAccess` and

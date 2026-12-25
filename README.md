@@ -115,8 +115,8 @@ starts using a new AWS service**, add it to the execution role and the boundary 
 deploy this stack by hand. An `AccessDenied` that ends in "no permissions boundary allows" means
 the boundary is what's missing.
 
-Put the `EvalRoleArn` and `DeployRoleArn` outputs in the GitHub repository variables
-`AWS_EVAL_ROLE_ARN` and `AWS_DEPLOY_ROLE_ARN`, then start the **AWS access check** workflow: it must
+Put the `EvalRoleArn`, `DeployRoleArn` and `ExecutionRoleArn` outputs in the GitHub repository
+variables `AWS_EVAL_ROLE_ARN`, `AWS_DEPLOY_ROLE_ARN` and `AWS_EXECUTION_ROLE_ARN`, then start the **AWS access check** workflow: it must
 pass on `main` and be refused on any other branch.
 
 ### The customer CI signs in as (once, by hand)
@@ -172,6 +172,19 @@ and all runs of an agent reach 95%. It also works on saved runs: `--regrade <fol
 | PASS | 0 | good enough, whatever the unclear runs would have been | ship |
 | FAIL | 3 | not good enough, even if every unclear run had passed | fix the agent |
 | INCONCLUSIVE | 4 | infrastructure failures decide the result | run it again |
+
+### After every merge: deploy and eval
+
+[`deploy-eval.yml`](.github/workflows/deploy-eval.yml) runs on every merge to `main` that changes
+more than docs: it builds everything, deploys to `agent-evals-dev`, signs in as the CI customer,
+runs the eval above and applies the gate. PASS is green; FAIL and INCONCLUSIVE are red. The
+summary is on the run's page, and every answer is in its `eval-results` file (for `--regrade`).
+
+- **INCONCLUSIVE:** use "Re-run failed jobs". It runs only the eval again, without a new deploy.
+- **FAIL:** dev keeps the bad version until the next merge. Nothing is rolled back.
+- After the first run, CloudFormation uses the execution role for your own `sam deploy` too.
+  A change that role may not make (a new AWS service, for example) fails until the access stack
+  allows it.
 
 ## Project rules
 
