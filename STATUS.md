@@ -156,7 +156,8 @@ One request each is not a measurement; step 5 runs k times. Both lose ~1.2 s to 
   Step 5: the gate stops a worse agent (2026-12-25). With a prompt that asks for the customer's email
   first, both agents got 16/60 and FAIL, though the deploy itself succeeded. The prompt is restored.
   Found on the way: `never-asks-identity` passed 5/5 with that prompt, because its question already
-  gives an email. It needs a question that doesn't.
+  gave an email. Fixed (issue #39): the question has no identity details, and the task now fails
+  all 10 answers that asked for an email in that run.
 - **The whole system in one picture**, with what's left: `docs/design/whole-system.png`. Zoom-ins:
   `zoom-deploy.png` (the three locks) and `zoom-question.png` (one question, step by step).
 - **Permissions boundary, tried in the console (2026-12-24):** a role with `AdministratorAccess` and
