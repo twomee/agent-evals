@@ -206,7 +206,7 @@ class TestCommandLine:
         monkeypatch.setattr(
             runner,
             "run_all",
-            lambda tasks, arns, token, k: [
+            lambda tasks, arns, token, k, **kwargs: [
                 (agent, CRITICAL, Invocation(agent, 200, "good", 1.0)) for agent in arns
             ],
         )

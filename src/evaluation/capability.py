@@ -8,6 +8,7 @@ import json
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import asdict
+from functools import partial
 from pathlib import Path
 
 from evaluation.client import Invocation, invoke, new_session_id
@@ -18,6 +19,7 @@ from evaluation.conversations import (
     TurnRun,
     grade_conversation,
 )
+from evaluation.parallel import DEFAULT_WORKERS, run_in_parallel
 from evaluation.spans import ToolUse, Trajectory
 
 # One asked conversation: agent, conversation id, and a reply per turn that was asked.
@@ -30,22 +32,31 @@ def ask_all(
     token: str,
     k: int,
     *,
+    workers: int = DEFAULT_WORKERS,
     call: Callable[..., Invocation] = invoke,
     log=print,
 ) -> list[Asked]:
-    """Same order as the gate's runner: agents alternate, so a slow minute hits both."""
-    asked: list[Asked] = []
-    total = k * len(conversations) * len(arns)
-    for run_number in range(1, k + 1):
-        for conversation in conversations:
-            for agent, arn in arns.items():
-                replies = _ask(conversation, arn, token, call)
-                asked.append((agent, conversation.id, replies))
-                log(
-                    f"[{len(asked)}/{total}] run {run_number} {agent:8} {conversation.id:22} "
-                    + " ".join(f"{r.status} {r.seconds:.1f}s" for r in replies)
-                )
-    return asked
+    """Same order as the gate's runner: agents alternate, so a slow minute hits both. Whole
+    conversations run at the same time; the turns inside one always wait for each other."""
+
+    def ask(agent: str, arn: str, conversation: Conversation) -> Asked:
+        return agent, conversation.id, _ask(conversation, arn, token, call)
+
+    jobs = [
+        partial(ask, agent, arn, conversation)
+        for _ in range(k)
+        for conversation in conversations
+        for agent, arn in arns.items()
+    ]
+
+    def show(done: int, result: Asked) -> None:
+        agent, conversation_id, replies = result
+        log(
+            f"[{done}/{len(jobs)}] {agent:8} {conversation_id:22} "
+            + " ".join(f"{r.status} {r.seconds:.1f}s" for r in replies)
+        )
+
+    return run_in_parallel(jobs, workers, show)
 
 
 def _ask(conversation: Conversation, arn: str, token: str, call) -> list[Invocation]:

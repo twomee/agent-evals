@@ -62,7 +62,7 @@ def test_a_ci_run_uses_that_token_and_writes_where_it_is_told(monkeypatch, tmp_p
     monkeypatch.setattr(run, "wait_for_trajectories", lambda *_: {})
     tokens = []
 
-    def throttled(tasks, arns, token, k):
+    def throttled(tasks, arns, token, k, **kwargs):
         tokens.append(token)
         reply = Invocation("s", 429, None, 0.1, "throttled")
         return [(agent, task.id, reply) for task in tasks for agent in arns for _ in range(k)]

@@ -271,7 +271,13 @@ def test_runs_alternate_agents_so_a_slow_minute_hits_both():
         return Invocation(session_id, 200, "ok", 1.0)
 
     out = run_all(
-        [SHIPPED, SHIPPED], {"strands": "A", "scratch": "B"}, "t", 2, call=call, log=lambda m: None
+        [SHIPPED, SHIPPED],
+        {"strands": "A", "scratch": "B"},
+        "t",
+        2,
+        workers=1,
+        call=call,
+        log=lambda m: None,
     )
     assert log == ["A", "B"] * 4
     assert len({i.session_id for _, _, i in out}) == 8  # every run its own session

@@ -13,7 +13,8 @@ new ARN), calls each agent as the customer would, waits for the runs' spans to r
 (1-2 minutes), grades, and writes evals/results/<time>/ (runs.jsonl + summary.md).
 
 The order is run-major and alternates agents (run 1: task A strands, task A scratch, task B...),
-so a slow minute of Bedrock or the Gateway hits both agents, not one.
+so a slow minute of Bedrock or the Gateway hits both agents, not one. --workers questions are
+asked at the same time; use --workers 1 when the seconds per answer are what you measure.
 
 This runner is a WORKFLOW: our code decides every step. For measuring, that's the right design.
 """
@@ -26,6 +27,7 @@ import time
 from collections import Counter
 from dataclasses import asdict
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 
 import boto3
@@ -37,6 +39,7 @@ from evaluation.client import Invocation, invoke, new_session_id
 from evaluation.conversations import load_conversations
 from evaluation.gate import EXIT_CODES, judge, load_policy, overall, render_gate
 from evaluation.grading import AgentReport, Run, report
+from evaluation.parallel import DEFAULT_WORKERS, run_in_parallel
 from evaluation.spans import (
     CloudWatchSpans,
     SpansNotFoundError,
@@ -59,20 +62,33 @@ def stack_outputs(cloudformation, stack: str) -> dict[str, str]:
 
 
 def run_all(
-    tasks: list[Task], arns: dict[str, str], token: str, k: int, *, call=invoke, log=print
+    tasks: list[Task],
+    arns: dict[str, str],
+    token: str,
+    k: int,
+    *,
+    workers: int = DEFAULT_WORKERS,
+    call=invoke,
+    log=print,
 ) -> list[tuple[str, str, Invocation]]:
-    invocations = []
-    total = k * len(tasks) * len(arns)
-    for run_number in range(1, k + 1):
-        for task in tasks:
-            for agent, arn in arns.items():
-                invocation = call(arn, token, task.input, new_session_id())
-                invocations.append((agent, task.id, invocation))
-                log(
-                    f"[{len(invocations)}/{total}] run {run_number} {agent:8} {task.id:22} "
-                    f"{invocation.status} {invocation.seconds:5.1f}s"
-                )
-    return invocations
+    def ask(agent: str, arn: str, task: Task) -> tuple[str, str, Invocation]:
+        return agent, task.id, call(arn, token, task.input, new_session_id())
+
+    jobs = [
+        partial(ask, agent, arn, task)
+        for _ in range(k)
+        for task in tasks
+        for agent, arn in arns.items()
+    ]
+
+    def show(done: int, result: tuple[str, str, Invocation]) -> None:
+        agent, task_id, invocation = result
+        log(
+            f"[{done}/{len(jobs)}] {agent:8} {task_id:22} "
+            f"{invocation.status} {invocation.seconds:5.1f}s"
+        )
+
+    return run_in_parallel(jobs, workers, show)
 
 
 def render(reports: list[AgentReport], k: int, price_in: float | None, price_out: float | None):
@@ -151,6 +167,13 @@ def regrade(results_dir: Path, tasks: list[Task]) -> str:
     return summary
 
 
+def positive(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return value
+
+
 def can_sign_in(args: argparse.Namespace) -> bool:
     if args.ci_user or os.environ.get("TOKEN", "").strip():
         return True
@@ -195,7 +218,7 @@ def run_capability(args: argparse.Namespace, tasks_file: Path) -> int:
     arns, token = connect(args)
 
     start_ms = int(time.time() * 1000) - 60_000  # a minute of slack for clock skew
-    asked = capability.ask_all(conversations, arns, token, args.k)
+    asked = capability.ask_all(conversations, arns, token, args.k, workers=args.workers)
     turns = capability.answered_turns(asked)
     print(f"waiting for the spans of {len(turns)} conversations (1-2 minutes)...")
     spans = CloudWatchSpans(boto3.client("logs", region_name=REGION))
@@ -217,6 +240,9 @@ def run_capability(args: argparse.Namespace, tasks_file: Path) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--k", type=int, default=5)
+    parser.add_argument(
+        "--workers", type=positive, default=DEFAULT_WORKERS, help="questions at the same time"
+    )
     parser.add_argument("--agents", default="strands,scratch")
     parser.add_argument("--suite", choices=list(TASK_FILES), default="gate")
     parser.add_argument("--tasks", type=Path, help="default: the suite's own file in evals/")
@@ -257,7 +283,7 @@ def main(argv: list[str] | None = None) -> int:
     arns, token = connect(args)
 
     start_ms = int(time.time() * 1000) - 60_000  # a minute of slack for clock skew
-    invocations = run_all(tasks, arns, token, args.k)
+    invocations = run_all(tasks, arns, token, args.k, workers=args.workers)
 
     # Only answered runs must have spans; a refused request (e.g. 503) may never reach the loop.
     answered = [i.session_id for _, _, i in invocations if i.status == 200]

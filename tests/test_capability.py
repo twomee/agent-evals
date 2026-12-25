@@ -227,6 +227,7 @@ def test_the_turns_of_a_conversation_share_a_session_and_conversations_dont():
         {"strands": "A", "scratch": "B"},
         "t",
         2,
+        workers=1,
         call=call,
         log=lambda m: None,
     )

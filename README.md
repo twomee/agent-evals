@@ -173,6 +173,9 @@ and all runs of an agent reach 95%. It also works on saved runs: `--regrade <fol
 | FAIL | 3 | not good enough, even if every unclear run had passed | fix the agent |
 | INCONCLUSIVE | 4 | infrastructure failures decide the result | run it again |
 
+Four questions are asked at the same time (`--workers`). Use `--workers 1` when you want to
+measure how long an answer takes: agents under load answer slower.
+
 ### Harder tasks, outside the gate
 
 [`evals/capability.json`](evals/capability.json) holds conversations the agents may fail: memory,
