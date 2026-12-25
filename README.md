@@ -116,7 +116,7 @@ deploy this stack by hand. An `AccessDenied` that ends in "no permissions bounda
 the boundary is what's missing.
 
 Put the `EvalRoleArn`, `DeployRoleArn` and `ExecutionRoleArn` outputs in the GitHub repository
-variables `AWS_EVAL_ROLE_ARN`, `AWS_DEPLOY_ROLE_ARN` and `AWS_EXECUTION_ROLE_ARN`, then start the **AWS access check** workflow: it must
+secrets `AWS_EVAL_ROLE_ARN`, `AWS_DEPLOY_ROLE_ARN` and `AWS_EXECUTION_ROLE_ARN`, then start the **AWS access check** workflow: it must
 pass on `main` and be refused on any other branch.
 
 ### The customer CI signs in as (once, by hand)

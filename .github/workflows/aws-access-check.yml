@@ -25,7 +25,7 @@ jobs:
       # Pinned to a commit, not a tag: this action holds our AWS credentials and a tag can move.
       - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
-          role-to-assume: ${{ vars.AWS_EVAL_ROLE_ARN }}
+          role-to-assume: ${{ secrets.AWS_EVAL_ROLE_ARN }}
           aws-region: eu-central-1
           mask-aws-account-id: true # the repo is public, so are its logs
       - name: Allowed - read the stack the eval needs
@@ -47,7 +47,7 @@ jobs:
     steps:
       - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
-          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
           aws-region: eu-central-1
           mask-aws-account-id: true
       - name: Allowed - read the stack it deploys
@@ -70,16 +70,16 @@ jobs:
         continue-on-error: true
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
-          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
           aws-region: eu-central-1
           mask-aws-account-id: true
           disable-retry: true
       - name: Denied - the attempt must have failed
         env:
-          ROLE: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          ROLE: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
           OUTCOME: ${{ steps.attempt.outcome }}
         run: |
-          # An empty variable also fails the attempt, and would prove nothing.
+          # An empty secret also fails the attempt, and would prove nothing.
           test -n "$ROLE" || { echo "AWS_DEPLOY_ROLE_ARN is not set"; exit 1; }
           test "$OUTCOME" = failure || { echo "a job without the environment got in"; exit 1; }
           echo "refused, as it should be"

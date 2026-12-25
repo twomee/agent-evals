@@ -27,6 +27,9 @@ defaults:
   run:
     shell: bash # with pipefail: GitHub's default shell ignores a failure before a pipe
 
+# The role ARNs are secrets only so that GitHub masks them from the first line of these public
+# logs: they hold the account id, and mask-aws-account-id starts too late to hide them.
+#
 # Actions are pinned to commits, not tags: these jobs can get AWS credentials, and a tag can move.
 jobs:
   # Building runs other people's code (build tools, packages). So this job has no way into AWS:
@@ -111,14 +114,14 @@ jobs:
           use-installer: true
       - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
-          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
           mask-aws-account-id: true # the repo is public, so are its logs
       - name: Upload the zips and deploy
         env:
           SUPPORT_KEY: ${{ needs.build.outputs.support-key }}
           SCRATCH_KEY: ${{ needs.build.outputs.scratch-key }}
-          EXECUTION_ROLE: ${{ vars.AWS_EXECUTION_ROLE_ARN }}
+          EXECUTION_ROLE: ${{ secrets.AWS_EXECUTION_ROLE_ARN }}
         run: |
           for name in SUPPORT_KEY SCRATCH_KEY EXECUTION_ROLE; do
             test -n "${!name}" || { echo "::error::$name is empty"; exit 1; }
@@ -128,6 +131,8 @@ jobs:
             { echo "::error::unexpected zip names"; exit 1; }
           bucket=$(aws cloudformation describe-stacks --stack-name "$STACK" --output text \
             --query "Stacks[0].Parameters[?ParameterKey=='AgentCodeBucket'].ParameterValue")
+          test -n "$bucket" || { echo "::error::the stack has no AgentCodeBucket"; exit 1; }
+          echo "::add-mask::$bucket"
           aws s3 cp --no-progress bundle/agent.zip "s3://$bucket/$SUPPORT_KEY"
           aws s3 cp --no-progress bundle/scratch.zip "s3://$bucket/$SCRATCH_KEY"
           sam deploy --template-file deploy.yaml \
@@ -136,7 +141,9 @@ jobs:
             --s3-bucket "$bucket" --s3-prefix "$STACK" \
             --no-confirm-changeset --no-fail-on-empty-changeset \
             --parameter-overrides AllowPasswordSignInFromCli=true AgentCodeBucket="$bucket" \
-              AgentCodeKey="$SUPPORT_KEY" ScratchCodeKey="$SCRATCH_KEY"
+              AgentCodeKey="$SUPPORT_KEY" ScratchCodeKey="$SCRATCH_KEY" |
+            # SAM always prints the stack's outputs (URLs, user pool ids): keep them off the log.
+            sed -u '/^CloudFormation outputs/,/^Successfully/{/^Successfully/!d}'
 
   # No environment here, on purpose: this job runs on main too, and must not get the deploy role.
   eval:
@@ -155,7 +162,7 @@ jobs:
       - id: aws
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
-          role-to-assume: ${{ vars.AWS_EVAL_ROLE_ARN }}
+          role-to-assume: ${{ secrets.AWS_EVAL_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
           mask-aws-account-id: true
       - name: Ask, grade and decide

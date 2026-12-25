@@ -148,11 +148,10 @@ One request each is not a measurement; step 5 runs k times. Both lose ~1.2 s to 
   under the boundary, with all their spans; a job on `main` gets the deploy role only with the `dev`
   environment. Not proven yet: a real deploy through these roles.
   Step 3: the CI test user is live (2026-12-25): confirmed, signs in, owns the four eval orders.
-  Step 4: `.github/workflows/deploy-eval.yml` is merged. Its first run (2026-12-25) built and
-  uploaded the code, then stopped before changing dev: the execution role couldn't expand the SAM
-  template. Fixed in the access stack, which is deployed by hand. Checked before writing it:
-  the live endpoint moved to the new version ~5 s before CloudFormation finished (both agents,
-  2026-12-13), so the eval tests the new version. Next: step 5, a deliberately worse prompt.
+  Step 4: `.github/workflows/deploy-eval.yml` works (2026-12-25): a merge built, deployed to dev and
+  ran the eval in ~17 minutes. PASS, 60/60 for both agents. The first run had stopped on a missing
+  permission (expanding the SAM template), which left dev unchanged.
+  Not proven yet: that the gate fails when the agent gets worse. That is step 5.
 - **The whole system in one picture**, with what's left: `docs/design/whole-system.png`. Zoom-ins:
   `zoom-deploy.png` (the three locks) and `zoom-question.png` (one question, step by step).
 - **Permissions boundary, tried in the console (2026-12-24):** a role with `AdministratorAccess` and
