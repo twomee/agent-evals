@@ -101,8 +101,6 @@ class TestAnswer:
 
 
 class TestSystemPrompt:
-    # strict: when the good prompt is back, this mark itself fails the build until it is removed.
-    @pytest.mark.xfail(reason="#26 step 5: a worse prompt, on purpose", strict=True)
     def test_never_asks_who_the_customer_is(self):
         # The first eval case: the agent asked for name/email. Identity comes from the token.
         assert "Never ask for their name, email" in SYSTEM_PROMPT
