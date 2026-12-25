@@ -173,6 +173,20 @@ and all runs of an agent reach 95%. It also works on saved runs: `--regrade <fol
 | FAIL | 3 | not good enough, even if every unclear run had passed | fix the agent |
 | INCONCLUSIVE | 4 | infrastructure failures decide the result | run it again |
 
+### Harder tasks, outside the gate
+
+[`evals/capability.json`](evals/capability.json) holds conversations the agents may fail: memory,
+stale data, a tool that fails. Run it by hand, from `src/`:
+
+```bash
+uv run python -m evaluation.run --suite capability --k 5
+```
+
+It names why a conversation failed (`asked_again`, `answered_from_memory`, ...). `setup_broken`
+means that the test data is wrong, not the agent: order 500 must exist and break `get_order`.
+`scripts/seed_eval_orders.py` adds it for your `$TOKEN`, `scripts/setup_ci_user.py` for `--ci-user`.
+Design: [`docs/design/2026-12-25-harder-evals.md`](docs/design/2026-12-25-harder-evals.md).
+
 ### After every merge: deploy and eval
 
 [`deploy-eval.yml`](.github/workflows/deploy-eval.yml) runs on every merge to `main` that changes

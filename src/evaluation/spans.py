@@ -42,7 +42,7 @@ class SpansNotFoundError(RuntimeError):
 
     found holds the runs that did arrive, so one lost trace doesn't throw away a paid eval."""
 
-    def __init__(self, message: str, found: dict[str, "Trajectory"]):
+    def __init__(self, message: str, found: dict[str, Any]):
         super().__init__(message)
         self.found = found
 
@@ -77,6 +77,20 @@ def trajectory(spans: list[dict]) -> Trajectory | None:
     )
 
 
+def turn_trajectories(spans: list[dict]) -> list[Trajectory]:
+    """A session's requests, oldest first. Each question is its own request, so its own trace."""
+    traces: dict[str, list[dict]] = {}
+    for span in spans:
+        traces.setdefault(span["traceId"], []).append(span)
+    started = {
+        trace_id: span.get("startTimeUnixNano", 0)
+        for trace_id, trace in traces.items()
+        for span in trace
+        if _operation(span) == "invoke_agent"
+    }
+    return [trajectory(traces[trace_id]) for trace_id in sorted(started, key=started.get)]
+
+
 def _operation(span: dict) -> str | None:
     return span.get("attributes", {}).get("gen_ai.operation.name")
 
@@ -107,21 +121,44 @@ class CloudWatchSpans:
 
 
 def wait_for_trajectories(
+    source: CloudWatchSpans, session_ids: list[str], start_ms: int, **waiting: Any
+) -> dict[str, Trajectory]:
+    """One question per session: wait until every run has its invoke_agent span."""
+    return _wait(
+        source, session_ids, start_ms, lambda _, session_spans: trajectory(session_spans), **waiting
+    )
+
+
+def wait_for_turns(
+    source: CloudWatchSpans, turns: dict[str, int], start_ms: int, **waiting: Any
+) -> dict[str, list[Trajectory]]:
+    """Several questions per session: wait until every answered turn has its trace. A session
+    with only some of them is still missing: turn 2 must never be graded on turn 1's calls."""
+
+    def read(session_id: str, session_spans: list[dict]) -> list[Trajectory] | None:
+        found = turn_trajectories(session_spans)
+        return found if len(found) >= turns[session_id] else None
+
+    return _wait(source, list(turns), start_ms, read, **waiting)
+
+
+def _wait[T](
     source: CloudWatchSpans,
     session_ids: list[str],
     start_ms: int,
+    read: Callable[[str, list[dict]], T | None],
     *,
     timeout_seconds: float = 600,
     poll_seconds: float = 30,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
-) -> dict[str, Trajectory]:
-    """Spans arrive 1-2 minutes after the request. Wait until every run has its invoke_agent
-    span, or fail loudly with how many are missing."""
+) -> dict[str, T]:
+    """Spans arrive 1-2 minutes after the request. Wait for every session, or fail loudly with
+    how many are missing."""
     deadline = clock() + timeout_seconds
     while True:
         spans = source.since(start_ms)
-        found = {sid: t for sid in session_ids if (t := trajectory(spans.get(sid, [])))}
+        found = {sid: t for sid in session_ids if (t := read(sid, spans.get(sid, [])))}
         missing = [sid for sid in session_ids if sid not in found]
         if not missing:
             return found

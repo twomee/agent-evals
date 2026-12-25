@@ -1,6 +1,6 @@
 # Harder eval tasks: memory, stale data, a tool that fails
 
-Issue #41. Status: waiting for approval.
+Issue #41. Status: approved 2026-12-25.
 
 ## Why
 
@@ -41,7 +41,7 @@ problem, and it gives no status and doesn't claim that the order doesn't exist. 
 
 If turn 1 fails, the conversation fails with "turn 1", because turn 2 then tests something else.
 
-### Failure reasons (turn 2)
+### Failure reasons
 
 A score alone would hide the effect of memory: `checks-again` can be 0/5 before and after.
 
@@ -49,9 +49,11 @@ A score alone would hide the effect of memory: `checks-again` can be 0/5 before 
 |---|---|---|
 | `asked_again` | It asked which order | no tool call, and the answer asks for an order ID or number |
 | `answered_from_memory` | It gave a status without checking | no tool call, and the answer names a status |
+| `turn_1_failed` | The first of two questions failed | see above |
+| `setup_broken` | The tool worked in `tool-fails` | no failed call in the trace |
 | `other` | Anything else | read the saved answer |
 
-The second is worse for a customer: it is wrong without looking wrong.
+`answered_from_memory` is the worst for a customer: it is wrong without looking wrong.
 
 ## How a tool failure is made
 
@@ -111,7 +113,7 @@ Expected, written before measuring:
 |---|---|---|---|
 | `remembers-the-order` | 0/5 | about 5/5 | about 5/5 |
 | `checks-again` | 0/5, `asked_again` | fails some, `answered_from_memory` | fails some, `answered_from_memory` |
-| `tool-fails` | unknown | unknown | unknown |
+| `tool-fails` | fails: an invented status | the same | the same |
 
 If `answered_from_memory` is common, the first fix to try is one line in the shared prompt: always
 look up an order's status again.

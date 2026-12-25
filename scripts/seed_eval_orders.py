@@ -23,6 +23,9 @@ ORDERS = [
     {"orderId": "124", "item": "headphones", "status": "processing"},
     {"orderId": "126", "item": "backpack", "status": "cancelled"},
     {"orderId": "132", "item": "kettle", "status": "placed"},
+    # Broken on purpose, for the capability task "tool-fails": a set where a string belongs makes
+    # the get_order Lambda fail when it writes its reply. Bad data, not a switch in the app.
+    {"orderId": "500", "item": "mug", "status": {"placed"}},
 ]
 
 
