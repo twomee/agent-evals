@@ -53,6 +53,11 @@ jobs:
         run: sam validate --lint --region eu-central-1
       - name: Build
         run: sam build
+      # A dependency without an arm64 wheel fails here, not in the deploy after the merge.
+      - name: Build the agents' zips
+        run: |
+          python scripts/package_agent.py
+          python scripts/package_agent.py --agent scratch
 
   security:
     runs-on: ubuntu-latest

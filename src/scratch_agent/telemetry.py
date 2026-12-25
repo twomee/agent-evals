@@ -3,7 +3,7 @@
 Spans are opened by WRAPPING the loop's two injected dependencies (decided in step 4):
 
     invoke_agent <loop>             agent_span(): around the loop
-    ├─ chat <model>                 traced_llm(): around each model call
+    ├─ chat <model>                 chat_span(): around each model call
     │  └─ Bedrock Runtime.Converse  botocore's own span (ADOT), nested under ours
     └─ execute_tool <name>          traced_tools(): around each tool fn
        └─ MCP tools/call            the MCP client's own span, nested under ours
@@ -85,29 +85,44 @@ class Telemetry:
     pseudonymize: Pseudonymizer
     agent_name: str  # which loop: hand-built or langgraph
 
+    @contextmanager
+    def chat_span(self, model_id: str) -> Iterator[Span]:
+        """Around one model call. record_chat() adds what came back."""
+        with self.tracer.start_as_current_span(
+            f"chat {model_id}",
+            kind=SpanKind.CLIENT,
+            record_exception=False,
+            set_status_on_exception=False,
+        ) as span:
+            span.set_attribute("gen_ai.operation.name", "chat")
+            span.set_attribute("gen_ai.provider.name", PROVIDER)
+            span.set_attribute("gen_ai.request.model", model_id)
+            try:
+                yield span
+            except Exception as error:
+                _fail(span, error)
+                raise
+
+    @staticmethod
+    def record_chat(
+        span: Span, *, input_tokens: int, output_tokens: int, requested_tools: list[str]
+    ) -> None:
+        span.set_attribute("gen_ai.usage.input_tokens", input_tokens)
+        span.set_attribute("gen_ai.usage.output_tokens", output_tokens)
+        # Which tools the model asked for: names only, never the arguments it chose.
+        span.set_attribute("app.requested_tools", requested_tools)
+
     def traced_llm(self, llm: LLMFn, model_id: str) -> LLMFn:
         def call(messages: list[dict], schemas: list[dict]) -> dict:
-            with self.tracer.start_as_current_span(
-                f"chat {model_id}",
-                kind=SpanKind.CLIENT,
-                record_exception=False,
-                set_status_on_exception=False,
-            ) as span:
-                span.set_attribute("gen_ai.operation.name", "chat")
-                span.set_attribute("gen_ai.provider.name", PROVIDER)
-                span.set_attribute("gen_ai.request.model", model_id)
-                try:
-                    response = llm(messages, schemas)
-                except Exception as error:
-                    _fail(span, error)
-                    raise
-                span.set_attribute(
-                    "gen_ai.usage.input_tokens", response.get("prompt_eval_count", 0)
-                )
-                span.set_attribute("gen_ai.usage.output_tokens", response.get("eval_count", 0))
+            with self.chat_span(model_id) as span:
+                response = llm(messages, schemas)
                 calls = response.get("message", {}).get("tool_calls") or []
-                # Which tools the model asked for: names only, never the arguments it chose.
-                span.set_attribute("app.requested_tools", [c["function"]["name"] for c in calls])
+                self.record_chat(
+                    span,
+                    input_tokens=response.get("prompt_eval_count", 0),
+                    output_tokens=response.get("eval_count", 0),
+                    requested_tools=[c["function"]["name"] for c in calls],
+                )
                 return response
 
         return call

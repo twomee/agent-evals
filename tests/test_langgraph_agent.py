@@ -1,16 +1,29 @@
-"""The LangGraph loop: the same contract as the hand-built one, plus check_status in the graph."""
+"""The LangGraph loop: the same contract as the hand-built one, plus check_status in the graph.
 
+LangChain's own Bedrock model runs here; only boto3's client under it is a fake. So these tests
+also cover how LangGraph's messages reach Bedrock.
+"""
+
+import copy
 import json
+import subprocess
+import sys
 
 import pytest
-from agent_from_scratch.manual.llm import LLMError
 from agent_from_scratch.manual.loop import run_agent
 from agent_from_scratch.shared.tools import Tool
+from botocore.exceptions import ClientError
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from common.fresh_status import LOOK_IT_UP, NOT_CHECKED
-from langgraph_agent.graph import MAX_TURNS, build_graph, run_graph
+from langgraph_agent.graph import build_graph
+from langgraph_agent.run import MAX_TURNS, run_graph
 from scratch_agent.loops import UnknownLoopError, load_loop
+from scratch_agent.telemetry import Pseudonymizer, Telemetry
 
+MODEL = "global.amazon.nova-2-lite-v1:0"
 HISTORY = [
     {"role": "user", "content": "Where is my order 124?"},
     {"role": "assistant", "content": "It is processing."},
@@ -23,125 +36,186 @@ PARAMETERS = {
     "properties": {"orderId": {"type": "string"}},
     "required": ["orderId"],
 }
-SCHEMA = {"type": "function", "function": {"name": "orders___get_order", "parameters": PARAMETERS}}
+SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "orders___get_order",
+        "description": "Look an order up",
+        "parameters": PARAMETERS,
+    },
+}
 
 
 def found(orderId):  # noqa: N803 - the Gateway's argument name
     return json.dumps({"ok": True, "order": {"orderId": orderId, "status": "shipped"}})
 
 
-def says(text):
-    message = {"role": "assistant", "content": text}
-    return {"message": message, "prompt_eval_count": 100, "eval_count": 10}
+def bedrock_reply(content, stop):
+    return {
+        "ResponseMetadata": {"HTTPStatusCode": 200, "HTTPHeaders": {}},
+        "output": {"message": {"role": "assistant", "content": content}},
+        "stopReason": stop,
+        "usage": {"inputTokens": 100, "outputTokens": 10, "totalTokens": 110},
+        "metrics": {"latencyMs": 1},
+    }
+
+
+def says(text, stop="end_turn"):
+    return bedrock_reply([{"text": text}], stop)
 
 
 def calls(*order_ids, name="orders___get_order", key="orderId"):
-    message = {
-        "role": "assistant",
-        "content": "",
-        "tool_calls": [{"function": {"name": name, "arguments": {key: i}}} for i in order_ids],
-    }
-    return {"message": message, "prompt_eval_count": 100, "eval_count": 10}
+    blocks = [
+        {"toolUse": {"toolUseId": f"t{n}-{i}", "name": name, "input": {key: i}}}
+        for n, i in enumerate(order_ids)
+    ]
+    return bedrock_reply(blocks, "tool_use")
 
 
-def ask(*replies, tool=found, history=HISTORY):
-    """Run the graph on a scripted model. Returns the result and what the model was sent."""
-    left, requests = list(replies), []
+class FakeBedrock:
+    """boto3's bedrock-runtime client: gives the replies in order, records the requests."""
 
-    def llm(messages, schemas):
-        requests.append([m.get("content") for m in messages])
-        assert schemas == [SCHEMA]
-        reply = left.pop(0)
+    def __init__(self, *replies):
+        self.replies, self.requests = list(replies), []
+
+    def converse(self, **request):
+        self.requests.append(json.loads(json.dumps(request)))
+        reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
-        return reply
+        return copy.deepcopy(reply)  # LangChain takes the reply apart
 
-    tools = {"orders___get_order": Tool(tool, SCHEMA)}
-    return run_graph(QUESTION, llm, tools, system_prompt="Rules.", history=history), requests
+    def texts(self, request):
+        """Every text the model was sent in one request, in order."""
+        return [
+            block["text"]
+            for message in self.requests[request]["messages"]
+            for block in message["content"]
+            if "text" in block
+        ]
+
+
+@pytest.fixture
+def exporter():
+    return InMemorySpanExporter()
+
+
+@pytest.fixture
+def ask(exporter):
+    """Run the graph on scripted Bedrock replies. Returns the result and the fake client."""
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    telemetry = Telemetry(provider.get_tracer("test"), Pseudonymizer(b"k" * 64), "langgraph")
+
+    def ask(*replies, tool=found, history=HISTORY):
+        client = FakeBedrock(*replies)
+        loop, model = load_loop("langgraph", client, MODEL, telemetry)
+        tools = {"orders___get_order": Tool(tool, SCHEMA)}
+        return loop(QUESTION, model, tools, system_prompt="Rules.", history=history), client
+
+    return ask
 
 
 class TestLoop:
-    def test_looks_the_order_up_then_answers(self):
-        result, requests = ask(calls("124"), says(FRESH))
+    def test_looks_the_order_up_then_answers(self, ask):
+        result, client = ask(calls("124"), says(FRESH))
         assert (result.answer, result.stop_reason, result.turns) == (FRESH, "answered", 2)
         assert (result.input_tokens, result.output_tokens) == (200, 20)
         (call,) = result.tool_calls
-        assert (call.name, call.arguments, call.failed) == (
-            "orders___get_order",
-            {"orderId": "124"},
-            False,
-        )
-        start = ["Rules.", "Where is my order 124?", "It is processing.", QUESTION]
-        assert requests == [start, [*start, "", found("124")]]
+        assert (call.name, call.arguments) == ("orders___get_order", {"orderId": "124"})
+        assert (call.result, call.failed) == (found("124"), False)
 
-    def test_two_calls_in_one_turn_both_run_in_order(self):
-        result, _ = ask(calls("1", "2"), says(FRESH))
-        assert [c.arguments["orderId"] for c in result.tool_calls] == ["1", "2"]
+        first = client.requests[0]
+        assert first["system"] == [{"text": "Rules."}]
+        assert client.texts(0) == ["Where is my order 124?", "It is processing.", QUESTION]
+        (tool,) = first["toolConfig"]["tools"]
+        assert tool["toolSpec"]["name"] == "orders___get_order"
+        assert tool["toolSpec"]["description"] == "Look an order up"
+        assert tool["toolSpec"]["inputSchema"]["json"]["required"] == ["orderId"]
+        assert first["inferenceConfig"] == {"maxTokens": 1024, "temperature": 0}
 
-    def test_calls_of_every_turn_are_kept(self):
-        result, _ = ask(calls("1"), calls("2"), says(FRESH))
-        assert [c.arguments["orderId"] for c in result.tool_calls] == ["1", "2"]
+    def test_calls_of_every_turn_are_kept(self, ask):
+        result, _ = ask(calls("1", "2"), calls("3"), says(FRESH))
+        assert [c.arguments["orderId"] for c in result.tool_calls] == ["1", "2", "3"]
 
-    @pytest.mark.parametrize(
-        ("call", "error"),
-        [
-            (calls("124", name="get_ordr"), "no tool named 'get_ordr'"),
-            (calls("124", key="id"), "invalid arguments"),
-        ],
-    )
-    def test_a_bad_call_goes_back_to_the_model_as_an_error(self, call, error):
-        def never(orderId):  # noqa: N803
-            pytest.fail("the tool ran")
+    def test_an_unknown_tool_goes_back_to_the_model_as_an_error(self, ask):
+        result, client = ask(calls("124", name="get_ordr"), says("Which order?"))
+        assert "get_ordr" in str(client.requests[1]["messages"][-1])
+        assert result.tool_calls[0].failed and result.answer == "Which order?"
 
-        result, requests = ask(call, says("Which order?"), tool=never)
-        assert error in requests[1][-1]
-        assert result.tool_calls[0].failed and result.stop_reason == "answered"
-
-    def test_a_tool_that_raises_is_a_failed_call_not_a_crash(self):
+    def test_a_tool_that_raises_is_a_failed_call_not_a_crash(self, ask):
         def down(orderId):  # noqa: N803
             raise RuntimeError("down")
 
         result, _ = ask(calls("124"), says("I couldn't check it."), tool=down)
         assert result.tool_calls[0].failed and result.answer == "I couldn't check it."
 
-    def test_a_model_that_never_answers_stops_at_the_turn_limit(self):
+    def test_a_model_that_never_answers_stops_at_the_turn_limit(self, ask):
         result, _ = ask(*[calls("124")] * 50)
         assert (result.stop_reason, result.answer) == ("max_turns", None)
         assert MAX_TURNS <= result.turns <= MAX_TURNS + 1
 
-    def test_a_failed_model_call_keeps_what_the_run_did_so_far(self):
-        result, _ = ask(calls("124"), LLMError("Bedrock ThrottlingException"))
+    def test_a_failed_model_call_keeps_what_the_run_did_so_far(self, ask):
+        throttled = ClientError({"Error": {"Code": "ThrottlingException"}}, "Converse")
+        result, _ = ask(calls("124"), throttled)
         assert (result.stop_reason, result.answer) == ("llm_error", None)
-        assert "Throttling" in result.error
+        assert "ThrottlingException" in result.error
         assert (len(result.tool_calls), result.turns, result.input_tokens) == (1, 1, 100)
+
+    def test_an_answer_cut_in_the_middle_is_an_error(self, ask):
+        result, _ = ask(says("Your order 124 is", stop="max_tokens"))
+        assert (result.stop_reason, result.answer) == ("llm_error", None)
 
 
 class TestCheckStatus:
-    def test_a_status_from_memory_sends_the_model_back_inside_the_same_run(self):
-        result, requests = ask(says(STALE), calls("124"), says(FRESH))
-        assert (result.answer, result.turns, len(result.tool_calls)) == (FRESH, 3, 1)
-        # The model gets the instruction, and never sees its own unchecked answer.
-        assert requests[1][-2:] == [QUESTION, LOOK_IT_UP.strip()]
-        assert STALE not in requests[1] + requests[2]
+    def test_a_status_from_memory_sends_the_model_back_inside_the_same_run(self, ask):
+        result, client = ask(says(STALE), calls("124"), says(FRESH))
+        assert (result.answer, len(result.tool_calls)) == (FRESH, 1)
+        # The answer that was taken out still cost a turn and tokens.
+        assert (result.turns, result.input_tokens) == (3, 300)
+        # The model is told to look the order up, and never sees its own unchecked answer.
+        assert LOOK_IT_UP.strip() in client.texts(1)[-1]
+        assert STALE not in str(client.requests[1:])
 
-    def test_ignoring_that_too_gets_the_answer_replaced(self):
-        result, requests = ask(says(STALE), says(STALE))
-        assert result.answer == NOT_CHECKED and len(requests) == 2
+    def test_ignoring_that_too_gets_the_answer_replaced(self, ask):
+        result, client = ask(says(STALE), says(STALE))
+        assert result.answer == NOT_CHECKED
+        assert (result.turns, len(client.requests)) == (2, 2)
 
-    def test_no_such_order_is_not_a_checked_status(self):
+    def test_no_such_order_is_not_a_checked_status(self, ask):
         def missing(orderId):  # noqa: N803
             return json.dumps({"ok": False, "error": "No order 124 found for this user"})
 
         result, _ = ask(calls("124"), says(STALE), says(STALE), tool=missing)
         assert result.answer == NOT_CHECKED
 
-    def test_an_answer_without_a_status_goes_straight_out(self):
-        result, requests = ask(says("Which order do you mean?"))
-        assert result.answer == "Which order do you mean?" and len(requests) == 1
+    def test_an_answer_without_a_status_goes_straight_out(self, ask):
+        result, client = ask(says("Which order do you mean?"))
+        assert result.answer == "Which order do you mean?" and len(client.requests) == 1
+
+
+class TestTraces:
+    def test_one_span_per_model_call_with_its_tokens_and_no_text(self, ask, exporter):
+        ask(calls("124"), says(FRESH))
+        spans = exporter.get_finished_spans()
+        assert [s.name for s in spans] == [f"chat {MODEL}"] * 2
+        assert spans[0].attributes["gen_ai.usage.input_tokens"] == 100
+        assert spans[0].attributes["app.requested_tools"] == ("orders___get_order",)
+        recorded = str([(dict(s.attributes), s.events) for s in spans])
+        assert "124" not in recorded and "shipped" not in recorded
+
+    def test_a_failed_call_records_the_error_type_only(self, ask, exporter):
+        ask(ClientError({"Error": {"Code": "X", "Message": "secret 124"}}, "Converse"))
+        (span,) = exporter.get_finished_spans()
+        assert span.attributes["error.type"] == "LLMError"
+        assert "secret" not in str(span.to_json())
 
 
 def test_the_graph_has_the_edges_the_docs_draw():
-    drawn = {(e.source, e.target) for e in build_graph(lambda m, s: {}, {}).get_graph().edges}
+    class NoModel:
+        def bind_tools(self, tools): ...
+
+    drawn = {(e.source, e.target) for e in build_graph(NoModel(), [], "").get_graph().edges}
     assert drawn == {
         ("__start__", "model"),
         ("model", "tools"),
@@ -153,10 +227,22 @@ def test_the_graph_has_the_edges_the_docs_draw():
 
 
 class TestLoadLoop:
-    def test_each_name_gives_its_loop(self):
-        assert load_loop("hand-built") is run_agent
-        assert load_loop("langgraph") is run_graph
+    def test_each_name_gives_its_loop(self, exporter):
+        telemetry = Telemetry(TracerProvider().get_tracer("t"), Pseudonymizer(b"k" * 64), "x")
+        assert load_loop("hand-built", FakeBedrock(), MODEL, telemetry)[0] is run_agent
+        assert load_loop("langgraph", FakeBedrock(), MODEL, telemetry)[0] is run_graph
 
     def test_an_unknown_name_stops_start_up(self):
         with pytest.raises(UnknownLoopError, match="got 'strands'"):
-            load_loop("strands")
+            load_loop("strands", None, MODEL, None)
+
+
+def test_runs_without_the_package_the_zip_leaves_out():
+    # scripts/package_agent.py leaves numpy out. A new process: here it may be loaded already.
+    code = (
+        "import sys; sys.modules['numpy'] = None; sys.path.insert(0, 'src');"
+        "import langgraph_agent.run; from langgraph_agent.model import bedrock_model;"
+        "bedrock_model(object(), 'global.amazon.nova-2-lite-v1:0', None)"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)  # noqa: S603
+    assert result.returncode == 0, result.stderr

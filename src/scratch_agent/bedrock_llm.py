@@ -144,6 +144,18 @@ def from_converse(response: dict) -> dict:
     }
 
 
+def as_llm_error(error: ClientError | BotoCoreError, model_id: str) -> LLMError:
+    """What boto3 raised, as the one error type the agent knows."""
+    if isinstance(error, ClientError):
+        code = error.response.get("Error", {}).get("Code", "")
+        # The message names the model and the code, never the prompt.
+        return LLMError(f"Bedrock {code} for {model_id}", retryable=code in RETRYABLE_CODES)
+    if isinstance(error, (ReadTimeoutError, ConnectionError)):
+        return LLMError(f"cannot reach Bedrock for {model_id}: {error}", retryable=True)
+    # credentials, region, bad parameters...
+    return LLMError(f"Bedrock call failed for {model_id}: {error}")
+
+
 def bedrock_llm(client: Any, model_id: str, *, max_tokens: int = DEFAULT_MAX_TOKENS):
     """An llm(messages, tool_schemas) for the loop, backed by Bedrock Converse.
 
@@ -163,18 +175,8 @@ def bedrock_llm(client: Any, model_id: str, *, max_tokens: int = DEFAULT_MAX_TOK
             request["toolConfig"] = to_tool_config(schemas)
         try:
             response = client.converse(**request)
-        except ClientError as error:
-            code = error.response.get("Error", {}).get("Code", "")
-            # The message names the model and the code, never the prompt.
-            raise LLMError(
-                f"Bedrock {code} for {model_id}", retryable=code in RETRYABLE_CODES
-            ) from error
-        except (ReadTimeoutError, ConnectionError) as error:
-            raise LLMError(
-                f"cannot reach Bedrock for {model_id}: {error}", retryable=True
-            ) from error
-        except BotoCoreError as error:  # credentials, region, bad parameters...
-            raise LLMError(f"Bedrock call failed for {model_id}: {error}") from error
+        except (ClientError, BotoCoreError) as error:
+            raise as_llm_error(error, model_id) from error
         return from_converse(response)
 
     return llm

@@ -92,7 +92,8 @@ def answer(
     """Answer one request. Bad input never opens the Gateway or calls the model.
 
     session None: a one-shot question (no earlier turns, nothing saved).
-    telemetry None: no spans (tests, local runs). `llm` is wrapped by the caller, once.
+    telemetry None: no spans (tests, local runs).
+    llm: the model in the form `loop` calls; load_loop() gives the two together.
     """
     try:
         prompt = extract_prompt(payload)

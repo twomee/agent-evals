@@ -26,7 +26,7 @@ from starlette.responses import JSONResponse
 from common.sessions import DynamoSessionStore, Session
 from common.support import authorization_header, bearer_token
 from common.token_verifier import CognitoTokenVerifier, InvalidTokenError
-from scratch_agent.bedrock_llm import bedrock_llm, client_config
+from scratch_agent.bedrock_llm import client_config
 from scratch_agent.loops import load_loop
 from scratch_agent.settings import ScratchSettings
 from scratch_agent.support import answer
@@ -41,7 +41,6 @@ app = BedrockAgentCoreApp()
 
 # Read at start-up, so a missing setting stops the process before it accepts any request.
 _settings = ScratchSettings.from_env()
-_loop = load_loop(_settings.agent_loop)
 
 # ONE Bedrock client for all requests: it holds no customer data, only the Runtime role's
 # credentials, and boto3 clients are thread-safe. Building one per request would only add latency.
@@ -60,18 +59,16 @@ _telemetry = Telemetry(
     _settings.agent_loop,
 )
 
-_llm = _telemetry.traced_llm(
-    bedrock_llm(
-        boto3.client(
-            "bedrock-runtime",
-            region_name=_settings.model_region,
-            config=client_config(MODEL_TIMEOUT_SECONDS),
-        ),
-        _settings.model_id,
+_loop, _llm = load_loop(
+    _settings.agent_loop,
+    boto3.client(
+        "bedrock-runtime",
+        region_name=_settings.model_region,
+        config=client_config(MODEL_TIMEOUT_SECONDS),
     ),
     _settings.model_id,
+    _telemetry,
 )
-
 # Step 3. The `sub` becomes the sessions' DynamoDB key, so it must be one we verified
 # ourselves: if the Runtime's JWT check were ever removed, a forged token still can't read
 # another user's conversation. Same verifier as the Gateway interceptor (common/).
