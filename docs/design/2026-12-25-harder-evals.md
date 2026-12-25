@@ -156,7 +156,7 @@ Saved in `evals/results/20261225-172839/`, 5 runs per task and agent.
 ## A status is never sent from memory (issue 47)
 
 `common/fresh_status.py`, the same for both agents. An answer that names a status is sent only if
-`get_order` succeeded for this question. Otherwise the agent is asked once more from the same
+`get_order` returned an order for this question ("no such order" doesn't count). Otherwise the agent is asked once more from the same
 history, told to look the order up. If that fails too, the customer is told that the status couldn't
 be checked. On 480 saved gate answers it would have triggered 0 times.
 

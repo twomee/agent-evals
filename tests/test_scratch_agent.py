@@ -1,4 +1,5 @@
 import importlib
+import json
 import runpy
 import sys
 from types import SimpleNamespace
@@ -38,7 +39,11 @@ FAKE_AWS = {"AWS_ACCESS_KEY_ID": "testing", "AWS_SECRET_ACCESS_KEY": "testing"}
 SCHEMA = {"type": "function", "function": {"name": "orders___get_order", "parameters": {}}}
 
 
-def order_tool(fn=lambda orderId: f"{orderId}: shipped"):
+def order_reply(orderId):  # noqa: N803 - the Gateway's argument name
+    return json.dumps({"ok": True, "order": {"orderId": orderId, "status": "shipped"}})
+
+
+def order_tool(fn=order_reply):
     return {"orders___get_order": Tool(fn, SCHEMA)}
 
 
@@ -197,9 +202,12 @@ class TestAnswer:
         # Saved as the customer asked it, without our added instruction.
         assert store.saves == [("alice", "s1", "What's its status?", "It has been shipped.")]
 
-    def test_a_failed_lookup_is_no_lookup(self):
+    @pytest.mark.parametrize("found", [False, None], ids=["no such order", "tool failed"])
+    def test_a_lookup_without_an_order_is_no_lookup(self, found):
         def down(orderId):  # noqa: N803 - the Gateway's argument name
-            raise RuntimeError("down")
+            if found is None:
+                raise RuntimeError("down")
+            return json.dumps({"ok": False, "error": f"No order {orderId} found for this user"})
 
         llm = scripted_llm(*[calls_get_order("42"), says("It is processing.")] * 2)
         reply = answer(

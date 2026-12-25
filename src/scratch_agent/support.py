@@ -34,7 +34,7 @@ from agent_from_scratch.mcp_tools.client import McpConnectionError
 from agent_from_scratch.shared.result import AgentResult
 from agent_from_scratch.shared.tools import Tool
 
-from common.fresh_status import Attempt, Checked, answer_with_fresh_status, is_lookup
+from common.fresh_status import Attempt, Checked, answer_with_fresh_status, found_order, is_lookup
 from common.sessions import InvalidSessionError, Session, SessionStoreError
 from common.support import SYSTEM_PROMPT, InvalidRequestError, Reply, extract_prompt
 from scratch_agent.telemetry import Telemetry
@@ -135,7 +135,7 @@ def _final_answer(result: AgentResult) -> str | None:
 
 
 def _looked_up(result: AgentResult) -> bool:
-    return any(is_lookup(call.name) and not call.failed for call in result.tool_calls)
+    return any(is_lookup(call.name) and found_order(call.result) for call in result.tool_calls)
 
 
 def _run(

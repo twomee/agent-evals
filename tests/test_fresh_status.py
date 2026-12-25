@@ -7,6 +7,7 @@ from common.fresh_status import (
     NOT_CHECKED,
     Attempt,
     answer_with_fresh_status,
+    found_order,
     is_unchecked,
 )
 
@@ -91,3 +92,19 @@ def test_every_status_counts(answer):
 )
 def test_answers_without_a_status_cost_no_second_attempt(answer):
     assert not is_unchecked(Attempt(answer, looked_up=False))
+
+
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        # The Gateway's real replies (2026-12-25). Both are successful calls.
+        ('{"ok":true,"order":{"orderId":"124","status":"processing"}}', True),
+        ('{"ok":false,"error":"No order 999 found for this user"}', False),
+        ('{"ok":"false"}', False),
+        ("[]", False),
+        ("not json", False),
+        ("", False),
+    ],
+)
+def test_only_a_reply_with_an_order_counts(result, expected):
+    assert found_order(result) is expected

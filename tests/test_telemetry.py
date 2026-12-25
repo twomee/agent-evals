@@ -25,7 +25,7 @@ from scratch_agent.telemetry import (
 KEY = b"k" * 64
 MODEL = "global.m"
 QUESTION = "Where is my order 123? My name is Alice Cohen"
-ORDER_DATA = "order 123: shipped to 7 Herzl St"
+ORDER_DATA = '{"ok":true,"order":{"orderId":"123","status":"shipped to 7 Herzl St"}}'
 ANSWER = "Your order 123 has shipped to 7 Herzl St."
 PERSONAL_IN_ERROR = "Herzl St in the exception message"
 SCHEMA = {"type": "function", "function": {"name": "orders___get_order", "parameters": {}}}

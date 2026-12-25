@@ -122,10 +122,14 @@ class TestAnswer:
         assert open_agent.histories == []  # no model call, no Gateway connection
 
 
-def lookup_messages(status="success", tool="orders___get_order"):
+FOUND = '{"ok":true,"order":{"orderId":"124","status":"shipped"}}'
+NOT_FOUND = '{"ok":false,"error":"No order 124 found for this user"}'
+
+
+def lookup_messages(status="success", tool="orders___get_order", text=FOUND):
     """What Strands adds to its messages when the model calls a tool."""
     call = {"toolUse": {"toolUseId": "t1", "name": tool, "input": {"orderId": "124"}}}
-    result = {"toolResult": {"toolUseId": "t1", "status": status, "content": [{"text": "{}"}]}}
+    result = {"toolResult": {"toolUseId": "t1", "status": status, "content": [{"text": text}]}}
     return [{"role": "assistant", "content": [call]}, {"role": "user", "content": [result]}]
 
 
@@ -173,10 +177,11 @@ class TestFreshStatus:
             (lookup_messages(), True),
             (lookup_messages(tool="get_order"), True),
             (lookup_messages(status="error"), False),
+            (lookup_messages(text=NOT_FOUND), False),
             (lookup_messages(tool="orders___cancel_order"), False),
             ([{"role": "assistant", "content": [{"text": "hi"}]}], False),
         ],
-        ids=["success", "local name", "failed", "another tool", "no tool"],
+        ids=["success", "local name", "failed", "no such order", "another tool", "no tool"],
     )
     def test_only_a_successful_get_order_is_a_lookup(self, messages, expected):
         assert looked_up(messages) is expected
@@ -188,7 +193,7 @@ class TestFreshStatus:
             """Look an order up."""
             if fails:
                 raise RuntimeError("down")
-            return "shipped"
+            return FOUND
 
         agent = Agent(model=ScriptedModel(), tools=[get_order], callback_handler=None)
         agent("Where is my order 124?")

@@ -19,6 +19,7 @@ What it can't see: that the lookup was for another order than the one in the ans
 on words, so an unusual wording of a status can pass, and a harmless answer can cost one more try.
 """
 
+import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -47,7 +48,7 @@ NOT_CHECKED = (
 @dataclass(frozen=True)
 class Attempt:
     answer: str | None  # None: the agent stopped without an answer
-    looked_up: bool  # a lookup SUCCEEDED while answering this question
+    looked_up: bool  # a lookup FOUND an order while answering this question
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,18 @@ class Checked:
 
 def is_lookup(tool_name: str) -> bool:
     return tool_name == LOOKUP_TOOL or tool_name.endswith(f"___{LOOKUP_TOOL}")
+
+
+def found_order(result: str) -> bool:
+    """Did get_order return an order? "No order found" is a successful call too, with ok: false.
+
+    Anything we can't read counts as no: better one more try than a status nobody checked.
+    """
+    try:
+        reply = json.loads(result)
+    except ValueError:
+        return False
+    return isinstance(reply, dict) and reply.get("ok") is True
 
 
 def is_unchecked(attempt: Attempt) -> bool:

@@ -15,7 +15,7 @@ from strands import Agent
 from strands.models.bedrock import BedrockModel
 from strands.tools.mcp import MCPClient
 
-from common.fresh_status import Attempt, answer_with_fresh_status, is_lookup
+from common.fresh_status import Attempt, answer_with_fresh_status, found_order, is_lookup
 from common.sessions import InvalidSessionError, Session, SessionStoreError
 
 # Shared with the hand-built agent, so both get the same prompt and the same input checks.
@@ -97,7 +97,7 @@ def answer(payload: Any, open_agent: AgentOpener, *, session: Session | None = N
 
 
 def looked_up(messages: list[dict]) -> bool:
-    """Did a get_order call succeed? Strands records a call and its result as content blocks."""
+    """Did get_order find an order? Strands records a call and its result as content blocks."""
     blocks = [block for message in messages for block in message["content"]]
     lookups = {
         b["toolUse"]["toolUseId"]
@@ -105,7 +105,9 @@ def looked_up(messages: list[dict]) -> bool:
         if "toolUse" in b and is_lookup(b["toolUse"]["name"])
     }
     return any(
-        b["toolResult"]["toolUseId"] in lookups and b["toolResult"].get("status") == "success"
+        b["toolResult"]["toolUseId"] in lookups
+        and b["toolResult"].get("status") == "success"
+        and found_order("".join(c.get("text", "") for c in b["toolResult"]["content"]))
         for b in blocks
         if "toolResult" in b
     )
