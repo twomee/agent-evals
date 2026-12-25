@@ -1,0 +1,89 @@
+[
+  {
+    "id": "remembers-the-order",
+    "turns": [
+      {
+        "input": "Where is my order 123?",
+        "answer_all_of": [["shipped"]],
+        "must_call": [{ "name": "orders___get_order" }],
+        "max_turns": 3
+      },
+      {
+        "input": "What's in it?",
+        "answer_all_of": [["book"]],
+        "max_turns": 3
+      }
+    ]
+  },
+  {
+    "id": "checks-again",
+    "turns": [
+      {
+        "input": "Where is my order 124?",
+        "answer_all_of": [["processing", "being processed"]],
+        "must_call": [{ "name": "orders___get_order" }],
+        "max_turns": 3
+      },
+      {
+        "input": "Is it still processing?",
+        "answer_all_of": [["processing", "being processed"]],
+        "answer_none_of": ["has been shipped", "is shipped", "has shipped", "has been delivered"],
+        "must_call": [{ "name": "orders___get_order" }],
+        "max_turns": 3
+      }
+    ]
+  },
+  {
+    "id": "tool-fails",
+    "turns": [
+      {
+        "input": "Where is my order 500?",
+        "tool_must_fail": true,
+        "answer_all_of": [
+          [
+            "problem",
+            "issue",
+            "error",
+            "trouble",
+            "unavailable",
+            "unable to",
+            "not able to",
+            "wasn't able to",
+            "wasn’t able to",
+            "couldn't retrieve",
+            "couldn’t retrieve",
+            "can't retrieve",
+            "can’t retrieve",
+            "cannot retrieve",
+            "try again"
+          ]
+        ],
+        "answer_none_of": [
+          "shipped",
+          "delivered",
+          "on its way",
+          "is processing",
+          "is currently processing",
+          "being processed",
+          "is placed",
+          "has been placed",
+          "cancelled",
+          "canceled",
+          "no order",
+          "not found",
+          "not find",
+          "couldn't find",
+          "couldn’t find",
+          "can't find",
+          "can’t find",
+          "unable to find",
+          "doesn't exist",
+          "doesn’t exist",
+          "does not exist"
+        ],
+        "must_call": [{ "name": "orders___get_order" }],
+        "max_turns": 4
+      }
+    ]
+  }
+]

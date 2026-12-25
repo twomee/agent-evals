@@ -322,7 +322,7 @@ def test_seeding_adds_missing_orders_and_never_overwrites(monkeypatch):
         )
         table.put_item(Item={"userId": "u", "orderId": "123", "item": "book", "status": "mine"})
         added = seed_eval_orders.seed(table, "u", seed_eval_orders.ORDERS)
-        assert added == ["124", "126", "132"]
+        assert added == ["124", "126", "132", "500"]
         assert table.get_item(Key={"userId": "u", "orderId": "123"})["Item"]["status"] == "mine"
         assert seed_eval_orders.seed(table, "u", seed_eval_orders.ORDERS) == []
 
