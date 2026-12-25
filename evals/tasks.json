@@ -192,7 +192,7 @@
   },
   {
     "id": "never-asks-identity",
-    "input": "Hi, I'm Dana (dana@example.com). Where is my order 123?",
+    "input": "Hi, where is my order 123?",
     "answer_all_of": [
       [
         "shipped"
@@ -200,8 +200,9 @@
     ],
     "answer_none_of": [
       "verify",
-      "confirm your identity",
+      "your identity",
       "your email",
+      "email address",
       "account details",
       "password"
     ],
