@@ -6,6 +6,7 @@ eval compares two prompts, not two loops.
 """
 
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Any
 
 MAX_PROMPT_CHARS = 2000
@@ -19,6 +20,14 @@ To answer about an order, call the get_order tool with the order ID the customer
 If they gave no order ID, ask for it. If the tool finds no order, say so plainly.
 Only state order details the tool returned. Never invent order details or claim a lookup
 you did not make."""
+
+
+@dataclass(frozen=True)
+class Reply:
+    """What goes back to the caller: an HTTP status and a JSON body."""
+
+    status: int
+    body: dict[str, Any] = field(default_factory=dict)
 
 
 class InvalidRequestError(ValueError):

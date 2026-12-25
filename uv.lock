@@ -19,6 +19,8 @@ default-groups = ["agent", "dev", "interceptor", "scratch"]
 agent = [
     { name = "aws-opentelemetry-distro" },
     { name = "bedrock-agentcore" },
+    { name = "boto3" },
+    { name = "pyjwt", extra = ["crypto"] },
     { name = "strands-agents" },
 ]
 dev = [
@@ -50,6 +52,8 @@ scratch = [
 agent = [
     { name = "aws-opentelemetry-distro", specifier = ">=0.18,<1" },
     { name = "bedrock-agentcore", specifier = ">=1.18.1,<2" },
+    { name = "boto3", specifier = ">=1.40,<2" },
+    { name = "pyjwt", extras = ["crypto"], specifier = ">=2.10,<3" },
     { name = "strands-agents", specifier = ">=1.15,<2" },
 ]
 dev = [

@@ -167,7 +167,8 @@ One request each is not a measurement; step 5 runs k times. Both lose ~1.2 s to 
 - A merge can also weaken the gate itself (`evals/gate.json`). Only review protects that file.
 - Not seen yet: the agent's 503 as AgentCore returns it. Expected as 424 "Received error (503)",
   like the 401 on 2026-12-10. If the text differs, the gate says FAIL, not INCONCLUSIVE.
-- Harder tasks (issue #41): the runner and three tasks are written, not measured yet. Two-turn
-  memory (only the hand-built one has it), stale data from memory, tool failures.
+- Harder tasks (issue #41): first measurement (2026-12-25): the hand-built agent
+  passed 15/15; Strands 5/15, always `asked_again`, because it had no memory. It now has the same
+  session memory. Next: measure again. Numbers: `docs/design/2026-12-25-harder-evals.md`.
 - The eval (step 5) reads runtime ARNs from the stack outputs, never hardcoded: a replaced
   Runtime gets a new ARN (seen 2026-12-10, console -> template).

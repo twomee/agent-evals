@@ -131,7 +131,7 @@ Resources:
       PointInTimeRecoverySpecification:
         PointInTimeRecoveryEnabled: true
 
-  # The hand-built agent's conversations (Phase 3 step 3, src/scratch_agent/sessions.py).
+  # Both agents' conversations (src/common/sessions.py).
   # One item per turn: PK = USER#<sub>, SK = SESSION#<session id>#<time>. The user is in the
   # key, so a read can only reach that user's rows.
   # No TableName: CloudFormation names it, so a replacement can't collide with the old table.
@@ -318,7 +318,7 @@ Resources:
   AgentRuntimeRole:
     Type: AWS::IAM::Role
     Properties:
-      Description: The support agent on AgentCore Runtime - may call one model, and log.
+      Description: The support agent on AgentCore Runtime - one model, the sessions table, logs.
       PermissionsBoundary: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${AWS::StackName}-boundary
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
@@ -362,6 +362,15 @@ Resources:
                     aws:RequestedRegion: unspecified
                   StringLike:
                     bedrock:InferenceProfileArn: !Sub arn:aws:bedrock:${ModelRegion}:${AWS::AccountId}:inference-profile/${ModelInferenceProfile}
+        # Exactly what common/sessions.py calls, on one table. Why so narrow, and why not per
+        # user: see the same policy on ScratchRuntimeRole.
+        - PolicyName: sessions-table
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:Query, dynamodb:PutItem]
+                Resource: !GetAtt SessionsTable.Arn
         - PolicyName: observability
           PolicyDocument:
             Version: "2012-10-17"
@@ -429,6 +438,10 @@ Resources:
         MODEL_REGION: !Ref ModelRegion
         MODEL_ID: !Ref ModelInferenceProfile
         GATEWAY_URL: !GetAtt Gateway.GatewayUrl
+        # Memory: the same table, token check and reasons as ScratchRuntime below.
+        SESSIONS_TABLE: !Ref SessionsTable
+        COGNITO_ISSUER: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
+        APP_CLIENT_ID: !Ref UserPoolClient
         # ADOT turns this on by default on AgentCore: every prompt, tool result (order data) and
         # answer then lands in the logs. Traces are metadata only, so it is off, and a test
         # fails if any Runtime started by opentelemetry-instrument leaves it on.

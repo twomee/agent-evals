@@ -20,12 +20,12 @@ from bedrock_agentcore.runtime import BedrockAgentCoreApp, RequestContext
 from opentelemetry import trace
 from starlette.responses import JSONResponse
 
+from common.sessions import DynamoSessionStore, Session
 from common.support import authorization_header, bearer_token
 from common.token_verifier import CognitoTokenVerifier, InvalidTokenError
 from scratch_agent.bedrock_llm import bedrock_llm, client_config
-from scratch_agent.sessions import DynamoSessionStore
 from scratch_agent.settings import ScratchSettings
-from scratch_agent.support import Session, answer
+from scratch_agent.support import answer
 from scratch_agent.telemetry import Pseudonymizer, Telemetry, load_hmac_key
 
 logger = logging.getLogger(__name__)

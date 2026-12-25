@@ -1,11 +1,14 @@
 import importlib
+import json
 import sys
 from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
+from fakes import FakeStore, FakeVerifier
 
 from common.config import MissingSettingError
+from common.sessions import InvalidSessionError, Session, SessionStoreError
 from strands_agent.settings import AgentSettings
 from strands_agent.support_agent import (
     MAX_PROMPT_CHARS,
@@ -19,9 +22,23 @@ from strands_agent.support_agent import (
 
 GATEWAY = "https://example-gateway.test/mcp"
 SETTINGS = AgentSettings(
-    model_region="il-central-1", model_id="global.amazon.nova-2-lite-v1:0", gateway_url=GATEWAY
+    model_region="il-central-1",
+    model_id="global.amazon.nova-2-lite-v1:0",
+    gateway_url=GATEWAY,
+    sessions_table="sessions",
+    sessions_region="eu-central-1",
+    cognito_issuer="https://cognito-idp.eu-central-1.amazonaws.com/pool",
+    app_client_id="client",
 )
-ENV = {"MODEL_REGION": SETTINGS.model_region, "MODEL_ID": SETTINGS.model_id, "GATEWAY_URL": GATEWAY}
+ENV = {
+    "MODEL_REGION": SETTINGS.model_region,
+    "MODEL_ID": SETTINGS.model_id,
+    "GATEWAY_URL": GATEWAY,
+    "SESSIONS_TABLE": SETTINGS.sessions_table,
+    "AWS_REGION": SETTINGS.sessions_region,
+    "COGNITO_ISSUER": SETTINGS.cognito_issuer,
+    "APP_CLIENT_ID": SETTINGS.app_client_id,
+}
 
 
 class FakeAgent:
@@ -37,13 +54,13 @@ class FakeAgent:
 
 
 def opener(agent):
-    """An AgentOpener that hands out this fake and counts how often an agent was opened."""
+    """An AgentOpener that hands out this fake and records the history of each one opened."""
 
-    def open_agent():
-        open_agent.opened += 1
+    def open_agent(history):
+        open_agent.histories.append(history)
         return nullcontext(agent)
 
-    open_agent.opened = 0
+    open_agent.histories = []
     return open_agent
 
 
@@ -88,7 +105,8 @@ class TestAnswer:
 
         result = answer({"prompt": "Where is my order?"}, opener(agent))
 
-        assert result == {"response": "Your order shipped."}
+        assert result.status == 200
+        assert result.body["response"] == "Your order shipped."
         assert agent.prompts == ["Where is my order?"]
 
     def test_bad_payload_never_opens_an_agent(self):
@@ -96,8 +114,57 @@ class TestAnswer:
 
         result = answer({"prompt": ""}, open_agent)
 
-        assert "error" in result
-        assert open_agent.opened == 0  # no model call, no Gateway connection
+        assert result.status == 400 and "error" in result.body
+        assert open_agent.histories == []  # no model call, no Gateway connection
+
+
+class TestSessions:
+    QUESTION = {"prompt": "What's in it?"}
+
+    def ask(self, store, agent=None):
+        open_agent = opener(agent or FakeAgent("A book."))
+        return answer(self.QUESTION, open_agent, session=Session(store, "alice", "s1")), open_agent
+
+    def test_the_agent_opens_with_this_sessions_earlier_turns(self):
+        store = FakeStore(
+            {
+                ("alice", "s1"): [("Where is order 42?", "It shipped.")],
+                ("bob", "s1"): [("Where is order 7?", "Cancelled.")],
+            }
+        )
+        reply, open_agent = self.ask(store)
+
+        assert open_agent.histories == [
+            [
+                {"role": "user", "content": "Where is order 42?"},
+                {"role": "assistant", "content": "It shipped."},
+            ]
+        ]
+        assert reply.body["history_turns"] == 1
+
+    def test_the_turn_is_saved_as_question_and_answer(self):
+        store = FakeStore()
+        reply, _ = self.ask(store)
+        assert store.saves == [("alice", "s1", "What's in it?", "A book.")]
+        assert reply.body["session_saved"] is True
+
+    def test_an_empty_answer_is_not_saved(self):
+        store = FakeStore()
+        reply, _ = self.ask(store, FakeAgent("  "))
+        assert store.saves == [] and reply.body["session_saved"] is False
+
+    @pytest.mark.parametrize(
+        ("error", "status"),
+        [(SessionStoreError("down"), 503), (InvalidSessionError("bad id"), 400)],
+    )
+    def test_a_history_that_cannot_be_loaded_opens_no_agent(self, error, status):
+        reply, open_agent = self.ask(FakeStore(load_error=error))
+        assert reply.status == status and open_agent.histories == []
+
+    def test_a_turn_that_cannot_be_saved_still_answers(self):
+        reply, _ = self.ask(FakeStore(save_error=SessionStoreError("throttled")))
+        assert reply.status == 200 and reply.body["response"] == "A book."
+        assert reply.body["session_saved"] is False
 
 
 class TestSystemPrompt:
@@ -127,12 +194,22 @@ class TestGatewayTools:
 
 class TestBuildAgent:
     def test_uses_the_configured_model_region_and_tools(self):
-        agent = build_agent(SETTINGS, tools=[])
+        agent = build_agent(SETTINGS, tools=[], history=[])
 
         assert agent.model.config["model_id"] == SETTINGS.model_id
         assert agent.model.client.meta.region_name == "il-central-1"
         assert agent.system_prompt == SYSTEM_PROMPT
         assert agent.tool_names == []
+
+    def test_earlier_turns_reach_strands_as_content_blocks_and_only_once(self):
+        history = [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]
+        agent = build_agent(SETTINGS, tools=[], history=history)
+
+        assert agent.messages == [
+            {"role": "user", "content": [{"text": "q"}]},
+            {"role": "assistant", "content": [{"text": "a"}]},
+        ]
+        assert agent._session_manager is None  # a second memory would send every turn twice
 
 
 @pytest.fixture
@@ -140,11 +217,18 @@ def main(monkeypatch):
     for name, value in ENV.items():
         monkeypatch.setenv(name, value)
     sys.modules.pop("strands_agent.main", None)
-    return importlib.import_module("strands_agent.main")
+    module = importlib.import_module("strands_agent.main")
+    monkeypatch.setattr(module, "_verifier", FakeVerifier())
+    monkeypatch.setattr(module, "_sessions", FakeStore())
+    return module
 
 
-def context(headers):
-    return SimpleNamespace(request_headers=headers)
+def context(headers, session_id=None):
+    return SimpleNamespace(request_headers=headers, session_id=session_id)
+
+
+def body(response):
+    return json.loads(response.body)
 
 
 class TestEntryPoint:
@@ -159,16 +243,15 @@ class TestEntryPoint:
     def test_each_request_gets_an_agent_with_its_own_customers_token(self, main, monkeypatch):
         built = []
 
-        def fake_build(settings, tools):
+        def fake_build(settings, tools, history):
             built.append(tools)
             return nullcontext(FakeAgent("Hi!"))
 
         monkeypatch.setattr(main, "gateway_tools", lambda url, auth: (url, auth))
         monkeypatch.setattr(main, "build_agent", fake_build)
 
-        assert main.invoke({"prompt": "hello"}, context({"Authorization": "Bearer A"})) == {
-            "response": "Hi!"
-        }
+        first = main.invoke({"prompt": "hello"}, context({"Authorization": "Bearer A"}))
+        assert first.status_code == 200 and body(first)["response"] == "Hi!"
         main.invoke({"prompt": "hello"}, context({"authorization": "Bearer B"}))
 
         # Two customers, two agents, each holding only its own customer's token.
@@ -180,7 +263,33 @@ class TestEntryPoint:
     def test_no_token_is_refused_before_any_agent_is_built(self, main, monkeypatch, ctx):
         monkeypatch.setattr(main, "build_agent", lambda *a, **k: pytest.fail("built an agent"))
 
-        assert main.invoke({"prompt": "hello"}, ctx) == {"error": "not authorized"}
+        response = main.invoke({"prompt": "hello"}, ctx)
+        assert response.status_code == 401 and body(response) == {"error": "not authorized"}
+
+    def test_a_token_that_fails_verification_is_401_before_anything_runs(self, main, monkeypatch):
+        monkeypatch.setattr(main, "build_agent", lambda *a, **k: pytest.fail("built an agent"))
+        ctx = context({"Authorization": "Bearer forged"}, session_id="s1")
+        assert main.invoke({"prompt": "hi"}, ctx).status_code == 401
+        assert main._sessions.loads == []
+
+    def test_the_session_is_keyed_by_the_verified_sub_and_the_runtime_session_id(
+        self, main, monkeypatch
+    ):
+        monkeypatch.setattr(main, "gateway_tools", lambda url, auth: None)
+        monkeypatch.setattr(main, "build_agent", lambda *a, **k: nullcontext(FakeAgent("Hi!")))
+        # A user_id in the payload is ignored: identity comes only from the verified token.
+        payload = {"prompt": "hello", "user_id": "victim"}
+
+        main.invoke(payload, context({"Authorization": "Bearer alice"}, session_id="s1"))
+        assert main._sessions.loads == [("sub-alice", "s1")]
+        assert main._sessions.saves == [("sub-alice", "s1", "hello", "Hi!")]
+
+        main.invoke(payload, context({"Authorization": "Bearer alice"}))  # no session id
+        assert len(main._sessions.loads) == len(main._sessions.saves) == 1
+
+    def test_the_status_reaches_the_http_response(self, main):
+        ctx = context({"Authorization": "Bearer A"})
+        assert main.invoke({"prompt": ""}, ctx).status_code == 400
 
     def test_serve_listens_on_8080_unless_local_port_is_set(self, main, monkeypatch):
         ports = []

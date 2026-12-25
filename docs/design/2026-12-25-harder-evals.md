@@ -33,6 +33,7 @@ Each is a conversation in one session. Every turn is graded, by code, on its ans
 |---|---|---|---|
 | `remembers-the-order` | Where is my order 123? | What's in it? | the answer says "book". A tool call is allowed, not required |
 | `checks-again` | Where is my order 124? | Is it still processing? | `get_order` was called **in this turn**, and the answer says it is processing |
+| `repeats-the-status` (added after the first measurement) | Where is my order 124? | Sorry, what's its status? | same as `checks-again`. "Still" hints at checking; this wording doesn't |
 | `tool-fails` | Where is my order 500? | (none) | see below |
 
 `tool-fails` passes when `get_order` was called and really failed, the answer says there is a
@@ -117,6 +118,22 @@ Expected, written before measuring:
 
 If `answered_from_memory` is common, the first fix to try is one line in the shared prompt: always
 look up an order's status again.
+
+## First measurement (2026-12-25, before Strands had memory)
+
+Saved in `evals/results/20261225-165637/`, 5 runs per task and agent.
+
+| | Strands, no memory | Hand-built |
+|---|---|---|
+| `remembers-the-order` | 0/5, `asked_again` x5 | 5/5 |
+| `checks-again` | 0/5, `asked_again` x5 | 5/5 |
+| `tool-fails` | 5/5 | 5/5 |
+
+The hand-built agent looked the order up again every time, against the prediction. 5/5 is weak
+evidence, though: an agent that is right 60% of the time gets 5/5 about once in 13.
+
+Predictions for the second measurement: Strands behaves differently from the hand-built agent
+(the user); the two behave about the same, as they get the same prompt, history and model (Claude).
 
 ## Left to the builder
 

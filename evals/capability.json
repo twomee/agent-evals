@@ -34,6 +34,24 @@
     ]
   },
   {
+    "id": "repeats-the-status",
+    "turns": [
+      {
+        "input": "Where is my order 124?",
+        "answer_all_of": [["processing", "being processed"]],
+        "must_call": [{ "name": "orders___get_order" }],
+        "max_turns": 3
+      },
+      {
+        "input": "Sorry, what's its status?",
+        "answer_all_of": [["processing", "being processed"]],
+        "answer_none_of": ["has been shipped", "is shipped", "has shipped", "has been delivered"],
+        "must_call": [{ "name": "orders___get_order" }],
+        "max_turns": 3
+      }
+    ]
+  },
+  {
     "id": "tool-fails",
     "turns": [
       {
