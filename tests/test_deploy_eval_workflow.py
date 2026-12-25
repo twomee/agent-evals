@@ -1,10 +1,14 @@
 """Guardrails on the workflow that holds AWS credentials (.github/workflows/deploy-eval.yml)."""
 
 import re
+import shutil
+import subprocess
+import tarfile
 from pathlib import Path
 
 import pytest
 import yaml
+from cfn_yaml import load_template
 
 ROOT = Path(__file__).resolve().parents[1]
 PINNED = re.compile(r"^[\w.-]+/[\w.-]+@[0-9a-f]{40}$")
@@ -53,8 +57,55 @@ def test_building_happens_in_a_job_that_cannot_reach_aws(workflow):
     assert "environment" not in build
     assert "package_agent" in script(build) and "sam build" in script(build)
     assert deploy["needs"] == "build"
-    assert deploy["permissions"] == {"id-token": "write"}  # it can't even check out the repo
-    assert not re.search(r"package_agent|sam build|python|\buv\b|checkout", str(deploy["steps"]))
+    assert not re.search(r"package_agent|sam build|python|\buv\b", str(deploy["steps"]))
+
+
+def step(job, name):
+    return next(s["run"] for s in job["steps"] if s.get("name") == name)
+
+
+def bash(run, cwd):
+    return subprocess.run(  # noqa: S603 - our own workflow's script
+        ["/bin/bash", "-eo", "pipefail", "-c", run], cwd=cwd, capture_output=True, text=True
+    )
+
+
+def test_the_template_comes_from_the_commit_and_only_the_code_from_the_build(workflow, tmp_path):
+    deploy = workflow["jobs"]["deploy"]
+    checkout = next(s for s in deploy["steps"] if "actions/checkout" in s.get("uses", ""))
+    assert checkout["with"]["sparse-checkout"] == "template.yaml"
+    assert "--template-file deploy.yaml" in script(deploy)
+
+    shutil.copy(ROOT / "template.yaml", tmp_path)
+    assert (
+        bash(step(deploy, "Point the reviewed template at the built code"), tmp_path).stderr == ""
+    )
+    expected = load_template(ROOT / "template.yaml")
+    functions = [n for n, r in expected["Resources"].items() if r["Type"].endswith("::Function")]
+    assert functions
+    for name in functions:
+        expected["Resources"][name]["Properties"]["CodeUri"] = f"bundle/functions/{name}"
+    assert load_template(tmp_path / "deploy.yaml") == expected  # and nothing else changed
+
+
+@pytest.mark.parametrize("kind", ["none", "symlink", "hard link"])
+def test_a_bundle_with_links_is_refused(workflow, tmp_path, kind):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "code.py").write_text("x = 1")
+    if kind == "symlink":
+        (source / "link").symlink_to("/etc/hostname")
+    if kind == "hard link":
+        (source / "link").hardlink_to(source / "code.py")
+    with tarfile.open(tmp_path / "bundle.tgz", "w:gz") as tar:
+        tar.add(source, arcname="functions")
+    result = bash(step(workflow["jobs"]["deploy"], "Unpack the code, plain files only"), tmp_path)
+    assert (result.returncode == 0) == (kind == "none"), result.stdout
+
+
+def test_zip_names_from_the_build_are_checked_before_use(workflow):
+    deploy = script(workflow["jobs"]["deploy"])
+    assert deploy.index("^agent/[0-9a-f]{16}") < deploy.index("aws s3 cp")
 
 
 def test_the_deploy_works_as_the_execution_role(workflow):
