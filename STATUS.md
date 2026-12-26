@@ -2,13 +2,23 @@
 
 _Updated 2026-12-25._
 
-## Where it stands
+## Where it stands: finished
 
-- **Phase 1 (the agent): done**, deployed to `agent-evals-dev` (eu-central-1).
-  A signed-in customer asks the agent about an order and gets their own order, only theirs.
-- **Phase 2 (eval runner):** not started. Seed cases in `docs/eval-cases/first-failures.md`.
-- **Track B current step (Gateway + Runtime with JWT): done**, including one Lambda tool
-  (get_order + DynamoDB) behind the Gateway.
+Everything planned is built and runs in `agent-evals-dev` (eu-central-1). The whole system in one
+picture: `docs/design/whole-system.png`. Zoom-ins: `zoom-deploy.png` (the three locks) and
+`zoom-question.png` (one question, step by step).
+
+- **Three agents do the same job**, each on its own AgentCore Runtime: Strands, the hand-built loop
+  and LangGraph. Same model, tool, session memory and rules; only the loop differs.
+- **The gate** deploys every merge to dev and asks Strands and the hand-built agent 12 questions, 5
+  times each. Last run (2026-12-25): PASS, 60/60 for both.
+- **LangGraph is not in the gate** (decision 58). By hand:
+  `uv run python -m evaluation.run --agents langgraph --k 1 --ci-user`.
+
+Left out on purpose: an MCP server of our own as one more tool, and a higher Bedrock quota (20
+requests a minute is what makes the eval slow).
+
+The sections below are the record of each phase, as measured then.
 
 ## Phase 1 pieces
 
@@ -139,36 +149,44 @@ One request each is not a measurement; step 5 runs k times. Both lose ~1.2 s to 
 - The hand-built agent is ~0.4 s slower per request: it also loads and saves the session
   (DynamoDB) and verifies the token again (JWKS), visible as their own spans.
 
-## Next
+## The eval gate (issue #26, 2026-12-22 to 2026-12-25)
 
-- **CI eval gate (#26):** step 1 (pass rule, `src/evaluation/gate.py`) done; the saved eval passes it.
-  Step 2: GitHub's OIDC access works from `main` and is refused from another branch (2026-12-22,
-  built in the console; now `infra/github-access.template.yaml`). The deploy role, CloudFormation's
-  execution role and the permissions boundary are deployed (2026-12-25): both agents still answer
-  under the boundary, with all their spans; a job on `main` gets the deploy role only with the `dev`
-  environment. Not proven yet: a real deploy through these roles.
-  Step 3: the CI test user is live (2026-12-25): confirmed, signs in, owns the four eval orders.
-  Step 4: `.github/workflows/deploy-eval.yml` works (2026-12-25): a merge built, deployed to dev and
-  ran the eval in ~17 minutes. PASS, 60/60 for both agents. The first run had stopped on a missing
-  permission (expanding the SAM template), which left dev unchanged.
-  The next run (same agents, nothing to deploy) got a false FAIL: a correct answer said "can't find",
-  which the word list didn't have. Fixed; both runs' saved answers now grade 60/60 for both agents.
-  Step 5: the gate stops a worse agent (2026-12-25). With a prompt that asks for the customer's email
-  first, both agents got 16/60 and FAIL, though the deploy itself succeeded. The prompt is restored.
-  Found on the way: `never-asks-identity` passed 5/5 with that prompt, because its question already
-  gave an email. Fixed (issue #39): the question has no identity details, and the task now fails
-  all 10 answers that asked for an email in that run.
-- **The whole system in one picture**, with what's left: `docs/design/whole-system.png`. Zoom-ins:
-  `zoom-deploy.png` (the three locks) and `zoom-question.png` (one question, step by step).
-- **Permissions boundary, tried in the console (2026-12-24):** a role with `AdministratorAccess` and
-  an S3-read boundary could list buckets and not tables ("no permissions boundary allows"). Without
-  the policy, buckets were refused too ("no identity-based policy allows"): a boundary gives nothing.
-- Not limited by the boundary: a bad merge can still break dev, or weaken a check in the app itself.
-- A merge can also weaken the gate itself (`evals/gate.json`). Only review protects that file.
-- Not seen yet: the agent's 503 as AgentCore returns it. Expected as 424 "Received error (503)",
-  like the 401 on 2026-12-10. If the text differs, the gate says FAIL, not INCONCLUSIVE.
-- Harder tasks (issue #41): first measurement (2026-12-25): the hand-built agent
-  passed 15/15; Strands 5/15, always `asked_again`, because it had no memory. It now has the same
-  session memory. Next: measure again. Numbers: `docs/design/2026-12-25-harder-evals.md`.
-- The eval (step 5) reads runtime ARNs from the stack outputs, never hardcoded: a replaced
-  Runtime gets a new ARN (seen 2026-12-10, console -> template).
+- **Access:** GitHub gets short-lived credentials through OIDC, only from `main`; the deploy role also
+  needs the `dev` environment. The roles are in `infra/github-access.template.yaml`, deployed by hand.
+- **The first deploy from GitHub** stopped on a missing permission (expanding the SAM template), which
+  left dev unchanged.
+- **A false FAIL:** a correct answer said "can't find", which the word list didn't have.
+- **The gate stops a worse agent:** with a prompt that asks for the customer's email first, both agents
+  got 16/60 and FAIL, though the deploy itself succeeded. The gate doesn't undo a deploy.
+- Found on the way: `never-asks-identity` passed 5/5 with that prompt, because its question already
+  gave an email (issue #39).
+- **Permissions boundary, tried in the console:** a role with `AdministratorAccess` and an S3-read
+  boundary could list buckets and not tables. Without the policy, buckets were refused too: a boundary
+  gives nothing, it only limits.
+
+Known limits:
+
+- A bad merge can still break dev, or weaken a check in the app or the gate (`evals/gate.json`). Only
+  review protects those.
+- Not seen yet: the agent's 503 as AgentCore returns it. Expected as 424 "Received error (503)", like the
+  401 on 2026-12-10. If the text differs, the gate says FAIL, not INCONCLUSIVE.
+
+## Harder questions, and a status is never sent from memory (issues #41 and #47, 2026-12-25)
+
+- The gate's questions can't tell the agents apart. Multi-turn ones showed that Strands had no memory;
+  it now has the same session memory. Numbers: `docs/design/2026-12-25-harder-evals.md`.
+- With memory, both agents repeated an order's status without looking it up in 9 of 10 runs. A line in the
+  prompt only makes that rarer, so code checks the answer before it is sent (decision 55).
+
+## The LangGraph agent (issue #49, 2026-12-25)
+
+- The status check is a step of the graph, `check_status`, not a wrapper that runs the agent again.
+- On dev, asked for a status a second time, it was sent back once and then looked the order up (3 model
+  calls instead of 2). No conversation text in its traces or logs.
+- **AWS's own LangChain tracing writes the whole conversation** onto a span; it is turned off in
+  `template.yaml`.
+- **Two deploys were refused** before the third worked. Creating a Runtime checks
+  `CreateAgentRuntimeEndpoint` and `TagResource` on `runtime/*`, before it has a name, and our role
+  allowed them only by name. Updating never needs that. Comparing the list of actions wasn't enough:
+  the resource each one is checked on matters too.
+- A new Runtime's log group keeps logs forever. Set to 30 days by hand, like the other two.

@@ -171,6 +171,34 @@ def test_the_execution_role_may_expand_the_sam_template_and_start_nothing_else(a
     assert transform.endswith(":aws:transform/Serverless-2016-10-31")
 
 
+def test_only_what_creates_an_agent_reaches_past_the_apps_own_agents(access):
+    # A new Runtime has no name when these are checked, so AgentCore asks for them on "runtime/*".
+    # Each one missing stops the first deploy of a new agent, and only that one.
+    def on_any(kind):
+        return {
+            action
+            for s in statements(roles(access)["ExecutionRole"])
+            if any(f"{kind}/*'" in str(r) for r in as_list(s["Resource"]))
+            for action in as_list(s["Action"])
+            if action.startswith("bedrock-agentcore:")
+        }
+
+    before_the_name = {
+        "bedrock-agentcore:CreateAgentRuntimeEndpoint",
+        "bedrock-agentcore:CreateWorkloadIdentity",
+        "bedrock-agentcore:TagResource",
+    }
+    assert on_any(":runtime") == on_any("/workload-identity") == before_the_name
+
+    everywhere = [
+        s for s in statements(roles(access)["ExecutionRole"]) if "*" in as_list(s["Resource"])
+    ]
+    agentcore = {
+        a for s in everywhere for a in as_list(s["Action"]) if a.startswith("bedrock-agentcore:")
+    }
+    assert agentcore == {"bedrock-agentcore:CreateAgentRuntime", "bedrock-agentcore:CreateGateway"}
+
+
 def test_permissions_are_given_only_under_the_boundary(access):
     gives = {"iam:CreateRole", "iam:PutRolePolicy", "iam:AttachRolePolicy"}
     found = set()

@@ -382,10 +382,24 @@ Resources:
                 Effect: Allow
                 Action: [bedrock-agentcore:CreateAgentRuntime, bedrock-agentcore:CreateGateway]
                 Resource: "*" # they have no ARN before they exist
-              - Sid: AgentsAndGateways
+              # Creating a Runtime also creates its endpoint and identity, and tags them (CloudFormation
+              # tags all it creates). AgentCore checks these against "runtime/*", before there is a
+              # name, so a name-scoped permission is refused: deploys stopped on the endpoint, then on
+              # the tag. Tags give nobody access here: no policy of ours has a condition on them.
+              # Everything else a create needs happens after the name exists, and stays limited to it.
+              - Sid: WhatANewAgentComesWith
                 Effect: Allow
                 Action:
                   - bedrock-agentcore:CreateAgentRuntimeEndpoint
+                  - bedrock-agentcore:CreateWorkloadIdentity
+                  - bedrock-agentcore:TagResource
+                Resource:
+                  - !Sub arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:runtime/*
+                  - !Sub arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:workload-identity-directory/default
+                  - !Sub arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:workload-identity-directory/default/workload-identity/*
+              - Sid: AgentsAndGateways
+                Effect: Allow
+                Action:
                   - bedrock-agentcore:CreateGatewayTarget
                   - bedrock-agentcore:DeleteAgentRuntime
                   - bedrock-agentcore:DeleteAgentRuntimeEndpoint
@@ -412,9 +426,7 @@ Resources:
               # AgentCore creates one identity per Runtime and per Gateway, with the same name.
               - Sid: AgentIdentities
                 Effect: Allow
-                Action:
-                  - bedrock-agentcore:CreateWorkloadIdentity
-                  - bedrock-agentcore:DeleteWorkloadIdentity
+                Action: bedrock-agentcore:DeleteWorkloadIdentity
                 Resource:
                   - !Sub arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:workload-identity-directory/default
                   - !Sub arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:workload-identity-directory/default/workload-identity/${AppStackName}-*
