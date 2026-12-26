@@ -1,6 +1,6 @@
 # STATUS
 
-_Updated 2026-12-25._
+_Updated 2026-12-26. Coming back to the project? Start with `docs/picking-up-again.md`._
 
 ## Where it stands: finished
 
@@ -11,7 +11,7 @@ picture: `docs/design/whole-system.png`. Zoom-ins: `zoom-deploy.png` (the three 
 - **Three agents do the same job**, each on its own AgentCore Runtime: Strands, the hand-built loop
   and LangGraph. Same model, tool, session memory and rules; only the loop differs.
 - **The gate** deploys every merge to dev and asks Strands and the hand-built agent 12 questions, 5
-  times each. Last run (2026-12-25): PASS, 60/60 for both.
+  times each. Last run (2026-12-26): PASS, 60/60 for both.
 - **LangGraph is not in the gate** (decision 58). By hand:
   `uv run python -m evaluation.run --agents langgraph --k 1 --ci-user`.
 
@@ -168,8 +168,8 @@ Known limits:
 
 - A bad merge can still break dev, or weaken a check in the app or the gate (`evals/gate.json`). Only
   review protects those.
-- Not seen yet: the agent's 503 as AgentCore returns it. Expected as 424 "Received error (503)", like the
-  401 on 2026-12-10. If the text differs, the gate says FAIL, not INCONCLUSIVE.
+- The gate knows the agent's 503 by AgentCore's wording: 424 "Received error (503) from runtime" (seen
+  2026-12-25, a throttled model call). If AWS changes that text, the gate says FAIL, not INCONCLUSIVE.
 
 ## Harder questions, and a status is never sent from memory (issues #41 and #47, 2026-12-25)
 
@@ -190,3 +190,19 @@ Known limits:
   allowed them only by name. Updating never needs that. Comparing the list of actions wasn't enough:
   the resource each one is checked on matters too.
 - A new Runtime's log group keeps logs forever. Set to 30 days by hand, like the other two.
+
+## What a waiting session costs (2026-12-26)
+
+- Most of the cost of 2026-12-25 was not the model. Every eval question opens a session, a session is a
+  machine of its own, and it stayed up for 15 idle minutes with its memory billed.
+- With 2 minutes (decision 59), one gate run, by CloudWatch's usage metrics:
+
+| | 15 minutes | 2 minutes |
+|---|---|---|
+| Memory | 54.8 GB-hours | 9.0 GB-hours |
+| CPU | 0.98 vCPU-hours | 0.22 vCPU-hours |
+| Cost of the Runtimes, before tax | $1.05 | $0.18 |
+
+- **A conversation survives its machine.** Each agent was asked about order 124, its session was stopped
+  (`StopRuntimeSession`), and "Sorry, what's its status?" was still answered about order 124. An answer took
+  6-8 seconds on a new machine and about 3 on a warm one; part of the gap is the order lookup.
