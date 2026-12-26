@@ -420,6 +420,11 @@ Resources:
       NetworkConfiguration:
         NetworkMode: PUBLIC
       ProtocolConfiguration: HTTP
+      # A session is a machine of its own, billed for its memory while it waits for the next
+      # question. The default wait is 15 minutes; an answer takes seconds. Nothing is lost when it
+      # closes: the conversation is in SessionsTable. The next question waits for a cold start.
+      LifecycleConfiguration:
+        IdleRuntimeSessionTimeout: 120
       # Inbound auth (arrow 2): callers are people with a Cognito login, not IAM principals.
       # AgentCore checks every request before our code runs: the token's signature against the
       # pool's public keys (found via the discovery URL), its issuer, expiry, and client_id.
@@ -579,6 +584,9 @@ Resources:
       NetworkConfiguration:
         NetworkMode: PUBLIC
       ProtocolConfiguration: HTTP
+      # As AgentRuntime.
+      LifecycleConfiguration:
+        IdleRuntimeSessionTimeout: 120
       # Same callers as AgentRuntime: only access tokens from our pool, issued to our client.
       AuthorizerConfiguration:
         CustomJWTAuthorizer:
@@ -629,6 +637,9 @@ Resources:
       NetworkConfiguration:
         NetworkMode: PUBLIC
       ProtocolConfiguration: HTTP
+      # As AgentRuntime.
+      LifecycleConfiguration:
+        IdleRuntimeSessionTimeout: 120
       AuthorizerConfiguration:
         CustomJWTAuthorizer:
           DiscoveryUrl: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}/.well-known/openid-configuration

@@ -570,3 +570,11 @@ def test_langgraph_runs_are_not_traced_by_aws_or_sent_to_langsmith(template):
 
 def test_every_agent_is_traced(template):
     assert sorted(_traced_runtimes(template)) == sorted(RUNTIMES)
+
+
+def test_idle_sessions_are_closed_after_two_minutes(template):
+    # A waiting session is billed for its memory, and every eval question opens a session of its
+    # own. AWS's default is 15 minutes: that was most of the bill on 2026-12-25.
+    for name in RUNTIMES:
+        lifecycle = template["Resources"][name]["Properties"].get("LifecycleConfiguration", {})
+        assert lifecycle.get("IdleRuntimeSessionTimeout") == 120, name
