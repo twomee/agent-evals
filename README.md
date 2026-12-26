@@ -7,6 +7,9 @@ An AI support agent on AWS, and the eval system that decides whether a change to
 - **The evals** send a set of test questions to the agent, score the answers, and fail the deploy
   if a change makes the agent worse.
 
+**Finished and deployed** (2026-12-26). Coming back to it? Start with
+[Picking the project up again](docs/picking-up-again.md).
+
 Everything runs in **eu-central-1 (Frankfurt)**. See [ADR 0001](docs/adr/0001-region-eu-central-1.md).
 
 ## Phase 1 design (drawn first)
@@ -36,10 +39,13 @@ See [ADR 0002](docs/adr/0002-identity-from-jwt-not-model.md).
 
 | Phase | Adds | Status |
 |---|---|---|
-| 1. Agent | Cognito, AgentCore Runtime + Gateway, one tool, IAM written by hand | Sign-in done (#1), get_order tool (#3) |
-| 2. Eval runner | Step Functions, Bedrock as judge, SQS for model rate limits | Not started |
-| 3. CI eval gate | GitHub Actions → AWS with OIDC, dev + prod, deploy fails if the score drops | In progress (#26): pass rule done |
-| 4. Cache | VPC + ElastiCache, with its cost measured | Not started |
+| 1. Agent | Cognito, AgentCore Runtime + Gateway, one tool, IAM written by hand | Done (#1, #3, #5, #11) |
+| 2. Eval runner | 12 tasks, 5 runs each, graded from the answer and the traces | Done (#15), as a command: Step Functions, SQS and an LLM judge weren't needed |
+| 3. CI eval gate | GitHub Actions → AWS with OIDC, red when the agents get worse | Done (#26), dev only |
+| 4. Cache | VPC + ElastiCache, with its cost measured | Dropped |
+
+Added on the way: the same agent as a hand-built loop (#15) and in LangGraph (#49), harder tasks (#41), and
+a check that a status is never sent from memory (#47).
 
 Ideas carried over from [evalkit](https://github.com/twomee/model-eval): graders, a judge panel,
 and never grading with half the panel when a model is rate limited.
