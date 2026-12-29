@@ -1,38 +1,45 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["reportlab==5.2.0"]
+# dependencies = ["reportlab==5.2.0", "pillow==13.0.0"]
 # ///
 """Builds docs/memory-map.pdf: what the cloud part of the project taught, one card per part.
 
 It continues agent-from-scratch's memory map, in the same style. Run from the repo root:
     uv run --script docs/memory-map/build.py [output.pdf]
 
-It lives in docs/, with its own dependency, so changing it starts no deploy. To change the
+It lives in docs/, with its own dependencies, so changing it starts no deploy. To change the
 content, edit PARTS, BROKE or RULES, run it again, and commit the PDF with the script.
 """
 
+import io
 import sys
 from pathlib import Path
 
 import diagrams
+import PIL.Image
 from reportlab import rl_config
 from reportlab.lib import colors
-from reportlab.lib.pagesizes import A4
+from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (
+    BaseDocTemplate,
+    Frame,
+    Image,
     KeepTogether,
+    NextPageTemplate,
     PageBreak,
+    PageTemplate,
     Paragraph,
-    SimpleDocTemplate,
     Spacer,
     Table,
     TableStyle,
 )
 
-DEFAULT_OUTPUT = Path(__file__).resolve().parent.parent / "memory-map.pdf"
+DOCS = Path(__file__).resolve().parent.parent
+DEFAULT_OUTPUT = DOCS / "memory-map.pdf"
 TITLE = "Agent on AWS: Memory Map"
 
 INK = colors.HexColor("#1f2933")
@@ -292,6 +299,9 @@ RULES = [
     ("Every choice costs", '"Since X, I chose Y, the cost is Z." No cost? Look again.'),
 ]
 
+# The project's own diagrams (docs/design), a sideways page each. Redrawn there? Build again.
+PICTURES = ["whole-system.png", "zoom-question.png", "zoom-deploy.png"]
+
 
 def table(rows, widths):
     grid = Table(rows, colWidths=widths)
@@ -350,12 +360,25 @@ def what_broke():
     return table([heads, *rows], [47 * mm, 63 * mm, WIDTH - 110 * mm])
 
 
+def picture(name):
+    """One of the project's diagrams, as large as a sideways page allows."""
+    fewer_colors = io.BytesIO()  # 64 are enough for a diagram, and the PDF stays under 500 KB
+    with PIL.Image.open(DOCS / "design" / name) as original:
+        flat = original.convert("RGB").quantize(64, dither=PIL.Image.Dither.NONE)
+        flat.save(fewer_colors, "PNG")
+    fewer_colors.seek(0)
+    image = Image(fewer_colors)
+    page_width, page_height = landscape(A4)
+    image._restrictSize(page_width - 24 * mm - 12, page_height - 34 * mm - 12)
+    return image
+
+
 def footer(canvas, doc):
     canvas.saveState()
     canvas.setFont("Vera", 8)
     canvas.setFillColor(MUTED)
     canvas.drawString(20 * mm, 12 * mm, "agent-evals: memory map")
-    canvas.drawRightString(190 * mm, 12 * mm, str(doc.page))
+    canvas.drawRightString(canvas._pagesize[0] - 20 * mm, 12 * mm, str(doc.page))
     canvas.restoreState()
 
 
@@ -364,18 +387,21 @@ def build(out: Path) -> None:
     pdfmetrics.registerFont(TTFont("Vera-Bold", "VeraBd.ttf"))
     pdfmetrics.registerFontFamily("Vera", normal="Vera", bold="Vera-Bold")
     rl_config.invariant = 1  # no timestamps or random ids: same input, same PDF
-    doc = SimpleDocTemplate(
-        str(out),
-        pagesize=A4,
-        leftMargin=20 * mm,
-        rightMargin=20 * mm,
-        topMargin=15 * mm,
-        bottomMargin=18 * mm,
-        title=TITLE,
+    rl_config.useA85 = 0  # pictures as plain bytes, not text: a smaller file
+    doc = BaseDocTemplate(str(out), pagesize=A4, title=TITLE)
+    tall = Frame(20 * mm, 18 * mm, 170 * mm, A4[1] - 33 * mm)
+    wide_page = landscape(A4)
+    wide = Frame(12 * mm, 18 * mm, wide_page[0] - 24 * mm, wide_page[1] - 30 * mm)
+    doc.addPageTemplates(
+        [
+            PageTemplate("tall", [tall], onPage=footer),
+            PageTemplate("wide", [wide], onPage=footer, pagesize=wide_page),
+        ]
     )
     intro = (
         'Continues "Agent From Scratch", which ended at Part 15 with AgentCore Runtime, Gateway '
-        "and Identity. Each part: the core idea, the key words and a diagram."
+        "and Identity. Each part: the core idea, the key words and a diagram. The project's full "
+        "diagrams are at the end."
     )
     story = [
         Paragraph(TITLE, title),
@@ -391,8 +417,11 @@ def build(out: Path) -> None:
         what_broke(),
         Spacer(1, 14),
         KeepTogether([section("ALWAYS", "The rules behind everything"), Spacer(1, 3), keys(RULES)]),
+        NextPageTemplate("wide"),
     ]
-    doc.build(story, onFirstPage=footer, onLaterPages=footer)
+    for name in PICTURES:
+        story += [PageBreak(), picture(name)]
+    doc.build(story)
 
 
 def main() -> None:
