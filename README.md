@@ -239,5 +239,8 @@ summary is on the run's page, and every answer is in its `eval-results` file (fo
 
 ## Learning notes
 
+- [Memory map](docs/memory-map.pdf): the whole project in 10 pages, to review from. One core line, the key
+  words and a diagram for each part, what broke and why, and the full diagrams. Built by
+  [`docs/memory-map/build.py`](docs/memory-map/build.py).
 - [AgentCore workshop notes](docs/agentcore-workshop-notes.md): what each lab taught and where it
   goes in this project. Diagram: [`agentcore-workshop.excalidraw`](docs/design/agentcore-workshop.excalidraw).

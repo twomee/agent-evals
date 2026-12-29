@@ -16,6 +16,20 @@ changed the app ([PR 30](https://github.com/twomee/agent-evals/pull/30)) was dep
 | The bucket with the agents' zips | stack `aws-sam-cli-managed-default`, made by SAM |
 | The model | Amazon Nova 2 Lite, called in `il-central-1`; everything else is in `eu-central-1` |
 
+The whole system:
+
+![How it all fits together](design/whole-system.png)
+
+One question, step by step:
+
+![How one question is answered](design/zoom-question.png)
+
+How a deploy gets in:
+
+![How a deploy gets into AWS](design/zoom-deploy.png)
+
+To review what the project taught, read the [memory map](memory-map.pdf).
+
 ## Is it still working?
 
 Setup on a new computer is in the [README](../README.md#setup). You also need an AWS login of your own.
