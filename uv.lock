@@ -225,16 +225,16 @@ wheels = [
 
 [[package]]
 name = "boto3"
-version = "1.45.6"
+version = "1.45.8"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "botocore" },
     { name = "jmespath" },
     { name = "s3transfer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c1/2a/c0633e084602c3aac45a452f70f07bdc86b2db877925c4a4896c93034886/boto3-1.45.6.tar.gz", hash = "sha256:273fbfef97ca968fbe2accbaab1ca59ae5a367083ef3ac6d5bd5721e01e4ca14", size = 114003, upload-time = "2026-12-21T20:15:58.331Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c3/d0/c29821a6eef35c87803e4932df3d7f10865933a15b3abdf1ff1d5aa80209/boto3-1.45.8.tar.gz", hash = "sha256:0e86307c47e7306b8625554d3c611e5a13024864c7bca670dd25211f20977b22", size = 113996, upload-time = "2026-12-23T20:24:36.05Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d4/57/038ac933cbcfef4d9bd52c952f2eb1fd6d00cae7caa55ec7f768155a2327/boto3-1.45.6-py3-none-any.whl", hash = "sha256:c74d218881508c21cd38632e5dad9e916b5c6a85527d210fdf8450cc9e399faf", size = 140983, upload-time = "2026-12-21T20:15:57.052Z" },
+    { url = "https://files.pythonhosted.org/packages/59/da/6d31c04e98e91797e29415fd1379e68b83f9c2d38ad26ed633af84658507/boto3-1.45.8-py3-none-any.whl", hash = "sha256:a431015e3ceb770c82c8742c43ab0371045576f36931ed9701698602d20dd974", size = 140982, upload-time = "2026-12-23T20:24:34.588Z" },
 ]
 
 [[package]]
@@ -3129,7 +3129,7 @@ wheels = [
 
 [[package]]
 name = "strands-agents"
-version = "1.70.0"
+version = "1.71.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "boto3" },
@@ -3146,9 +3146,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "watchdog" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/04/c4/6d598ecdb29fd5c098c453d8d67265c15a53d3d8f7ffeb86aa805a0793b6/strands_agents-1.70.0.tar.gz", hash = "sha256:afa50b443a4d39f012c068b061fb47fa5c7a4f48bd63450c4fc11c4090c487cb", size = 2307574, upload-time = "2026-12-15T21:33:53.293Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/db/72/5890eae56711c027e5f2f967c66318148017a41990112058a136da4a9c31/strands_agents-1.71.0.tar.gz", hash = "sha256:3790db0a3e2d4eba9ca30210b45463df2945b81e3c8e04ab2ee6dbd36b8637da", size = 2361267, upload-time = "2026-12-23T19:43:19.758Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/8c/92/7575fd5a64f2d4871f6657a5819465b479d80d0e783cd3449d9bd9076721/strands_agents-1.70.0-py3-none-any.whl", hash = "sha256:8bb960c7b7d9f4d75ef3478e442d658714cf640f3c4c611605613b0309f29691", size = 1150209, upload-time = "2026-12-15T21:33:50.899Z" },
+    { url = "https://files.pythonhosted.org/packages/4c/a5/ed43c7e3eb7eaddfaaae42fc049b09bd239ea28aa1db0f18a6a92799ebb7/strands_agents-1.71.0-py3-none-any.whl", hash = "sha256:eea9fa5eb18017c0bc52efdc32fb7aaaec2565964c7ca230ee189b408cfc3c28", size = 1169614, upload-time = "2026-12-23T19:43:18.061Z" },
 ]
 
 [[package]]
